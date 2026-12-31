@@ -50,7 +50,7 @@ struct ContextDiagnosticsTests {
         #expect(!contents.contains("NeverDelivered"))
     }
 
-    @Test func onlyVisibleTermsAreLoggedDuringParallelReview() async throws {
+    @Test func onlyVisibleTermsAreLoggedDuringDirectAudioReview() async throws {
         defer { cleanUp() }
         let journal = ContextDiagnostics(home: home, queue: queue)
         let trace = ContextTrace()
@@ -76,20 +76,14 @@ struct ContextDiagnosticsTests {
                         #expect(Set(matches.spellings) == Set(names + hidden))
                         #expect(Set(matches.dictionaryMatches) == ["Boreal", "HiddenExact"])
                         return .init(edits: [.init(original: "Aero", replacement: "Arvo")], returnedCount: 2)
-                    }, cancel: {},
-                    luna: .init(
-                        request: { _, _, lines, spellings in
-                            #expect(lines.isEmpty)
-                            #expect(Set(spellings) == Set(names + hidden))
-                            return .init(review: true, terms: ["Arvo", "SavedOnly"], rejectedEditCount: 1)
-                        }, cancel: {}, enabled: { true }))
+                    }, cancel: {})
             })
         driver.begin(id: "capture") { context }
         driver.append(Data([0, 0]), id: "capture")
         await context.work?.value
         await context.extraction?.value
-        trace.timing.reviewer("luna", "thread")
-        trace.timing.reviewer("luna", "BodyMarker")
+        trace.timing.reviewer("astra", "thread")
+        trace.timing.reviewer("astra", "BodyMarker")
         driver.seal(id: "capture", dictionary: dictionary, includeSaved: true) { nearby, saved in
             #expect(Set(saved) == Set(hidden))
             trace.firstPass(nearby)
@@ -117,20 +111,16 @@ struct ContextDiagnosticsTests {
         #expect(try #require(times["context.prepare"]) <= readReady)
         #expect(try #require(times["context.turn"]) >= readReady)
         #expect(try #require(times["context.turn"]) <= 0)
-        #expect(try #require(times["luna.thread"]) <= 0)
+        #expect(try #require(times["astra.thread"]) <= 0)
         #expect(try #require(times["delivery"]) >= 0)
         #expect(try #require(times["astra.turn"]) <= #require(times["applied"]))
         #expect(row["phase"] as? String == "ready")
         #expect(row["extraction"] as? String == "duringRecording")
         #expect(row["extracted"] as? [String] == names)
         #expect(row["firstPassHints"] as? [String] == names)
-        #expect(row["verifiedLines"] as? Int == 1 && row["lunaBodyLines"] as? Int == 0)
-        #expect(row["lunaHints"] as? [String] == names)
-        #expect(row["lunaSelected"] as? [String] == ["Arvo"])
-        #expect(row["lunaDecision"] as? String == "refer")
-        #expect(row["parallel"] as? Bool == true)
-        #expect(row["astraTotal"] as? Int == 5 && row["lunaTotal"] as? Int == 5)
-        #expect(row["lunaProposed"] as? Int == 1 && row["lunaEditCount"] as? Int == 0)
+        #expect(row["verifiedLines"] as? Int == 1)
+        #expect(!row.keys.contains { $0.hasPrefix("luna") || $0 == "parallel" })
+        #expect(row["astraTotal"] as? Int == 5)
         #expect(row["astraProposed"] as? Int == 2 && row["astraEditCount"] as? Int == 1)
         #expect(row["matchedDictionaryCount"] as? Int == 2)
         #expect(row["matchedScreenTerms"] as? [String] == ["Boreal"])
@@ -151,7 +141,7 @@ struct ContextDiagnosticsTests {
         }
     }
 
-    @Test func disablingIndependentExtractionKeepsTheVerifiedBodyForTheQuickCheck() async throws {
+    @Test func disabledExtractionSharesOnlySavedSpellingsWithAudio() async throws {
         let trace = ContextTrace()
         let body = ["BlueDock notes"]
         let dictionary = ProofreadingDictionary()
@@ -182,19 +172,15 @@ struct ContextDiagnosticsTests {
                 request: { audio, _, hints in
                     #expect(audio == Data([0, 0]) && hints.spellings == ["SavedOnly"])
                     return .init(edits: [])
-                }, cancel: {},
-                luna: .init(
-                    request: { _, _, lines, spellings in
-                        #expect(lines == body && spellings == ["SavedOnly"])
-                        return .init(review: false, terms: [])
-                    }, cancel: {}, enabled: { true })),
-            allowAudioFallback: false, enabled: { true })
-        #expect(result.releasedByLuna)
-        #expect(trace.entry.extraction == "disabled" && trace.entry.lunaBodyLines == 1)
+                }, cancel: {}),
+            enabled: { true })
+        #expect(result.failure == nil && result.edits.isEmpty)
+        #expect(trace.entry.extraction == "disabled")
+        #expect(trace.entry.verifiedLines == 1 && trace.entry.astraHints.isEmpty)
         context.cancel()
     }
 
-    @Test func unavailableReadingLeavesNoScreenHintsAndReleaseDiscardsAudioEdits() async throws {
+    @Test func unavailableReadingLeavesNoScreenHintsWithoutBlockingAudioEdits() async throws {
         defer { cleanUp() }
         let journal = ContextDiagnostics(home: home, queue: queue)
         let trace = ContextTrace()
@@ -207,18 +193,15 @@ struct ContextDiagnosticsTests {
             session: .init(
                 request: { audio, _, hints in
                     #expect(audio == Data([0, 0]) && hints.spellings.isEmpty)
-                    return .init(edits: [])
-                }, cancel: {},
-                luna: .init(
-                    request: { _, _, _, _ in .init(review: false, terms: []) }, cancel: {}, enabled: { true })),
-            allowAudioFallback: true, enabled: { true })
-        #expect(result.releasedByLuna)
+                    return .init(edits: [.init(original: "DraftMarker", replacement: "RevisedMarker")])
+                }, cancel: {}),
+            enabled: { true })
+        #expect(result.edits.map(\.replacement) == ["RevisedMarker"])
         let row = try #require(rows().first)
         #expect(row["phase"] as? String == "unavailable")
         #expect(row["extraction"] as? String == "notStarted")
         #expect(row["extracted"] as? [String] == [])
-        #expect(row["lunaDecision"] as? String == "release")
-        #expect(row["parallel"] as? Bool == true && row["astraTotal"] as? Int == 0)
-        #expect(row["astraHints"] as? [String] == [] && row["valid"] == nil)
+        #expect(row["astraTotal"] as? Int == 0)
+        #expect(row["astraHints"] as? [String] == [] && row["valid"] as? Int == 1)
     }
 }

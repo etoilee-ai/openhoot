@@ -379,7 +379,7 @@ extension AppController {
                 client.send(
                     .dictationStart(
                         id: self.dictation.id, sensitive: sensitive, systemAudio: systemAudio,
-                        astraReview: useAstra, localRiskOnly: localRiskOnly)
+                        astraReview: useAstra, localRiskOnly: localRiskOnly, earlyReview: useAstra && !localRiskOnly)
                 )
                 if systemAudio {
                     let audio = SystemDictationAudio(

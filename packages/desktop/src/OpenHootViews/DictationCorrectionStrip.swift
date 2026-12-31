@@ -2,7 +2,7 @@ import AppKit
 import OpenHootInterface
 import OpenHootPresentation
 
-/// One row of word pairs. Only manual review offers per-word decisions.
+/// One row of changed words and a fixed action for the entire dictation.
 @MainActor
 final class DictationCorrectionStrip: NSView {
     static let height: CGFloat = 32
@@ -52,13 +52,22 @@ final class DictationCorrectionStrip: NSView {
         case .review(let batch, let copy):
             let label = copy ? local("复制修改稿", "Copy revision") : local("替换", "Replace")
             let action = makeButton(label, id: "approve", tabEnabled: tabEnabled && !copy) { clicked(.approve) }
+            if batch.isPolish {
+                setAccessibilityLabel(local("修改稿", "Revision"))
+                let draft = batch.revised
+                let prefix = draft.prefix(80)
+                var excerpt = prefix.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+                if prefix.endIndex != draft.endIndex { excerpt += "…" }
+                layoutMessage(excerpt, action: action, maxWidth: min(maxWidth, 420), detail: draft)
+                return
+            }
             layout(batch, style: .review, action: action, maxWidth: maxWidth, offset: scrollOffset)
         case .preview(let batch):
             setAccessibilityLabel(local("即将替换", "Upcoming replacements"))
             layout(batch, style: .preview, action: nil, maxWidth: maxWidth, offset: scrollOffset)
         case .applied(let batch, let confirmed):
-            setAccessibilityLabel(confirmed ? local("已替换", "Replaced") : local("撤销修改", "Undo changes"))
             let undo = makeButton(local("撤销", "Undo"), id: "undo") { clicked(.undo) }
+            setAccessibilityLabel(confirmed ? local("已替换", "Replaced") : local("撤销修改", "Undo changes"))
             layout(batch, style: .applied, action: undo, maxWidth: maxWidth, offset: scrollOffset)
         case .notice(let message):
             layoutMessage(message)
@@ -97,11 +106,21 @@ final class DictationCorrectionStrip: NSView {
         return label
     }
 
-    private func layoutMessage(_ message: String) {
+    private func layoutMessage(
+        _ message: String, action: NSButton? = nil, maxWidth: CGFloat = .infinity, detail: String? = nil
+    ) {
         let label = makeLabel(Self.run(message, Self.text))
+        label.toolTip = detail
+        label.lineBreakMode = .byTruncatingTail
+        let trailing = action.map { $0.frame.width + 14 } ?? 14
+        label.frame.size.width = min(label.frame.width, max(0, maxWidth - 14 - trailing))
         label.setFrameOrigin(NSPoint(x: 14, y: ((Self.height - label.frame.height) / 2).rounded()))
         addSubview(label)
-        setFrameSize(NSSize(width: label.frame.maxX + 14, height: Self.height))
+        if let action {
+            action.setFrameOrigin(NSPoint(x: label.frame.maxX + 10, y: 3))
+            addSubview(action)
+        }
+        setFrameSize(NSSize(width: label.frame.maxX + trailing, height: Self.height))
     }
 
     private func makeButton(
@@ -121,7 +140,7 @@ final class DictationCorrectionStrip: NSView {
     ) {
         // Reserve Undo's exact width so neither the words nor the viewport move on confirmation.
         let trailing = action?.frame.width ?? StripButton.primaryWidth(local("撤销", "Undo"))
-        let row = wordList(batch.changes, style: style)
+        let row = wordList(batch.wordPairs, style: style)
         words = row
         let available = maxWidth - trailing - 16
         let end: CGFloat
@@ -154,7 +173,7 @@ final class DictationCorrectionStrip: NSView {
         for (id, mark) in originalMarks { mark.isHidden = located.contains(id) }
     }
 
-    private func wordList(_ edits: [DictationCorrections.Change], style: PairStyle) -> NSView {
+    private func wordList(_ edits: [DictationCorrections.WordPair], style: PairStyle) -> NSView {
         let row = NSView()
         var x: CGFloat = 0
         for change in edits {

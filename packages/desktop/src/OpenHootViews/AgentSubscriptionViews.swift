@@ -425,8 +425,8 @@ enum OnboardingText {
 
     static var proofreadingNote: String {
         L10n.text(
-            "校对默认开启，可能消耗订阅额度。粘贴后，Codex 可将草稿、原始转写和整段录音发送给 OpenAI。普通输入框还会发送全部已启用词条，含自动学习的词条。无法识别输入框时不发送词典。",
-            "Proofreading is on by default and can use credits. After paste, Codex can send OpenAI the draft, first transcript and full recording. Ordinary fields also send all enabled terms, including learned names. Unidentified fields omit the dictionary."
+            "校对默认开启，可能消耗订阅额度。录音和转写可在说话时分段发送给 OpenAI，取消输入也无法撤回。普通输入框会附上全部已启用词条，含自动学习的词条。无法识别输入框时，粘贴后才发送，不附词典。",
+            "Proofreading is on by default and may use subscription credits. Audio and transcripts can go to OpenAI as you speak, even if you cancel later. Ordinary fields include all enabled terms, including learned names. Unidentified fields send only after paste and omit the dictionary."
         ) + windowContextNote()
     }
 

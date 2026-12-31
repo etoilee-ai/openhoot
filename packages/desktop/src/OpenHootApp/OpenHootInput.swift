@@ -171,9 +171,9 @@ extension AppController {
         pendingDictionaryLearning.removeAll()
     }
 
-    private func keepDictionaryTerms(_ learning: DictionaryLearning, draft: String, id: String) {
+    private func keepDictionaryTerms(_ learning: DictionaryLearning, draft: String, corrected: [String], id: String) {
         pendingDictionaryLearning[id] = learning
-        learning.keep(draft, in: proofreadingDictionary) { [weak self] in
+        learning.keep(draft, in: proofreadingDictionary, corrected: corrected) { [weak self] in
             self?.pendingDictionaryLearning[id] = nil
         }
     }
@@ -189,8 +189,15 @@ extension AppController {
     func dictationHeard(_ value: DictationTranscript) {
         // Only the dictation the capsule shows: never one cancelled before, nor in a spoken task.
         guard dictation.owns(value) else { return }
-        // Ignore checkpoints from older helpers. Only the final draft can start audio review.
-        guard value.reviewPrefix == nil else { return }
+        if let prefix = value.reviewPrefix {
+            guard astraCaptureID == dictation.id, privateDictationID != dictation.id, model.codexConnected else {
+                return
+            }
+            astraReview.stagePrefix(prefix, id: dictation.id, dictionary: proofreadingDictionary) { [weak self] in
+                self?.model.codexConnected == true
+            }
+            return
+        }
         dictation.heard(value)
         guard value.ended || value.polishing else {
             if let inlineDictation, dictation.phase == .listening, !value.failed {
@@ -209,11 +216,30 @@ extension AppController {
             && AppPreferences.proofreadingEnabled()
         guard value.ended else {
             if cloud, !value.failed, value.unconfirmed.isEmpty {
-                astraReview.stageDraft(value.text, id: dictation.id)
+                // Keep the first pass for older helpers, but only start a turn when
+                // the helper confirms complete, scored recognition.
+                astraReview.stageDraft(
+                    value.text, id: dictation.id, dictionary: value.canDeliverReview ? proofreadingDictionary : nil,
+                    permitted: { [weak self] in self?.model.codexConnected == true },
+                    onComplete: { [weak self] revision in self?.deliverReview(revision, for: value) })
             }
             awaitDictationEnd(raw: value)
             return
         }
+        finishDraft(value, sensitive: sensitive, cloud: cloud)
+    }
+
+    private func deliverReview(_ revision: String, for raw: DictationTranscript) {
+        guard astraCaptureID == dictation.id, privateDictationID != dictation.id, coreConnected,
+            let final = dictation.reviewedDraft(revision, for: raw, automatic: AppPreferences.autoReplaceAstra())
+        else { return }
+        dictation.heard(final)
+        finishDraft(final, sensitive: false, cloud: true, reviewedOriginal: raw.text)
+    }
+
+    private func finishDraft(
+        _ value: DictationTranscript, sensitive: Bool, cloud: Bool, reviewedOriginal: String? = nil
+    ) {
         dictationDeadline?.cancel()
         dictationDeadline = nil
         if value.failed || !value.unconfirmed.isEmpty {
@@ -221,12 +247,6 @@ extension AppController {
         } else {
             dictationArchive.finish(id: dictation.id)
         }
-        deliverDraft(value, sensitive: sensitive, cloud: cloud)
-    }
-
-    private func deliverDraft(
-        _ value: DictationTranscript, sensitive: Bool, cloud: Bool
-    ) {
         removeEscapeMonitor()
         let attempt = dictationAttempt
         func finish(_ outcome: UsageEvent.DictationOutcome) {
@@ -245,9 +265,10 @@ extension AppController {
             && dictation.canReviewDeferredDraft(value)
             && AppPreferences.proofreadingEnabled()
         let review =
-            dictation.canReview(
+            reviewedOriginal != nil
+            || dictation.canReview(
                 value, enabled: cloud, sensitive: sensitive,
-                hasLunaDraft: astraReview.hasLunaDraft(id: dictation.id))
+                hasReviewDraft: astraReview.hasReviewDraft(id: dictation.id))
         guard let text = dictation.takeTextForInsertion(value) else {
             discardInlineDictation()
             cancelAstraReview()
@@ -256,13 +277,18 @@ extension AppController {
         }
         // The capsule remains in its current activity through the paste and clipboard check.
         let id = dictation.id
+        if reviewedOriginal != nil {
+            // The single insertion is claimed. A late helper final cannot be delivered again.
+            client.send(.cancelFinishingDictation(id: id))
+            InputDiagnostics.record("review", "firstDelivery=astra")
+        }
         let stoppedAt = dictation.stoppedAt ?? Date()
         let spoken = dictation.speakingTime(at: stoppedAt)
         dictationAttempt = nil
         if cloud, AppPreferences.mayExtractVisibleBody() {
             let decision: String
             if review {
-                decision = value.reviewRisk?.shouldReview == true ? "withFallback" : "needsReferral"
+                decision = "directAudio"
             } else if value.reviewRisk != nil {
                 decision = "ineligible"
             } else {
@@ -298,13 +324,14 @@ extension AppController {
             }
             self?.dictationTyped(
                 text, outcome, spoken: spoken, stoppedAt: stoppedAt, app: bundleID, id: id,
-                sensitive: sensitive, editor: editor, final: value)
+                sensitive: sensitive, editor: editor, final: value, reviewedOriginal: reviewedOriginal)
         }
     }
 
     private func dictationTyped(
         _ text: String, _ outcome: TextInsertion.Outcome, spoken: TimeInterval, stoppedAt: Date,
-        app: String?, id: String, sensitive: Bool, editor: DictationEditor?, final: DictationTranscript
+        app: String?, id: String, sensitive: Bool, editor: DictationEditor?, final: DictationTranscript,
+        reviewedOriginal: String?
     ) {
         if privateDictationID == id { privateDictationID = nil }
         var delivery: OpenHootInsights.Delivery?
@@ -325,11 +352,13 @@ extension AppController {
         case .inserted, .pasteSent:
             let privateDelivery = sensitive || outcome.concealed
             // A concealed paste is eligible only through our own monitored keyboard editor.
-            if astraCaptureID == id, let editor, !privateDelivery || editor.usesKeyboardVerification {
-                dictation.waitForReview(id: id)
+            if astraCaptureID == id, let editor,
+                !privateDelivery || (reviewedOriginal == nil && editor.usesKeyboardVerification)
+            {
+                if reviewedOriginal == nil { dictation.waitForReview(id: id) } else { dictation.hide() }
                 return reviewInsertion(
                     text, id: id, editor: editor, final: final, sensitive: sensitive, privateDelivery: privateDelivery,
-                    delivery: delivery)
+                    delivery: delivery, reviewedOriginal: reviewedOriginal)
             }
             if !privateDelivery, astraCaptureID == id, AppPreferences.mayExtractVisibleBody() {
                 InputDiagnostics.record("context", "noEditor")
@@ -344,13 +373,13 @@ extension AppController {
 
     private func reviewInsertion(
         _ text: String, id: String, editor: DictationEditor, final: DictationTranscript,
-        sensitive: Bool, privateDelivery: Bool, delivery: OpenHootInsights.Delivery?
+        sensitive: Bool, privateDelivery: Bool, delivery: OpenHootInsights.Delivery?, reviewedOriginal: String?
     ) {
         // A newly concealed paste must drop all ordinary context. An originally unknown field
         // may have its own one-use window snapshot, gated by keyboard verification below.
         if privateDelivery && !sensitive { astraReview.discardContext() }
         let trace = astraReview.contextTrace
-        let parallel = astraReview.usingParallelReview
+        let fullReview = astraReview.usesFullReview
         let learning: DictionaryLearning? =
             privateDelivery || !AppPreferences.mayExtractVisibleBody()
             ? nil
@@ -359,13 +388,13 @@ extension AppController {
                     && AppPreferences.mayExtractVisibleBody()
             })
         corrections.begin(
-            id: id, original: text, editor: editor,
+            id: id, original: text, editor: editor, reviewedOriginal: reviewedOriginal,
             astra: { [weak self] in
                 guard let self, self.astraCaptureID == id, self.dictation.id == id, !Task.isCancelled else {
                     return .init(failure: .unavailable)
                 }
-                // The controller validated the paste. It checks the exact draft again
-                // before editing. The intervening model turns need no live editor.
+                // Join the speculative review only after verifying the paste. A deferred
+                // recording first becomes eligible to submit audio here.
                 return await self.astraReview.finish(
                     id: id, text: text, risk: final.reviewRisk,
                     transcript: sensitive ? final.text : final.reviewTranscript,
@@ -384,7 +413,7 @@ extension AppController {
                 self?.astraCaptureID == id && self?.dictation.id == id && AppPreferences.autoReplaceAstra()
             },
             status: { [weak self] status in
-                self?.dictation.reviewStatus(status, id: id, parallel: parallel)
+                self?.dictation.reviewStatus(status, id: id, ordinary: fullReview)
                 trace?.status(status.rawValue)
                 if privateDelivery {
                     InputDiagnostics.traceReview(status.rawValue)
@@ -395,10 +424,14 @@ extension AppController {
                 else { return }
                 InputDiagnostics.record("review", "result=\(status.rawValue)")
             },
-            didKeep: { [weak self] retainedDraft in
-                guard let self, self.astraCaptureID == id, let learning else { return }
+            didKeep: { [weak self] retainedDraft, corrected in
+                guard let self, self.astraCaptureID == id else { return }
+                if reviewedOriginal != nil {
+                    self.astraReview.confirmDelivery(id: id, text: retainedDraft, learning: learning)
+                }
+                guard let learning else { return }
                 trace?.editorText(retainedDraft)
-                keepDictionaryTerms(learning, draft: retainedDraft, id: id)
+                keepDictionaryTerms(learning, draft: retainedDraft, corrected: corrected, id: id)
             },
             didUndo: { [weak self] in
                 guard let self else { return }

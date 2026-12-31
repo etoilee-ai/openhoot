@@ -40,8 +40,6 @@ package final class ContextTrace {
         var windowAttempts: Int?
         var windowFailure: String?
         var recognizedLines: Int?
-        var lunaProposed: Int?
-        var lunaEditCount: Int?
         var astraProposed: Int?
         var astraEditCount: Int?
         var lineCount = 0
@@ -52,25 +50,20 @@ package final class ContextTrace {
         var extracted = [String]()
         var firstPassHints = [String]()
         var verifiedLines = 0
-        var lunaBodyLines = 0
-        var lunaHints = [String]()
-        var lunaTotal: Int?
-        var lunaSelected = [String]()
-        var lunaPrivateNames: [String]?
-        var lunaDecision: String?
-        var lunaMS: UInt64?
         var astraHints = [String]()
         var astraTotal: Int?
         var matchedDictionaryCount: Int?
         var matchedScreenTerms: [String]?
         var astraMS: UInt64?
+        var reviewPrefixes: Int?
+        var tailMS: Int?
+        var segmentsComplete: Bool?
         var firstPassCharacters: Int?
         var draftCharacters: Int?
         var editorCharacters: Int?
         var polishMS: Int?
         var polishFailed: Bool?
         var insertedFallback: Bool?
-        var parallel: Bool?
         var proposed: Int?
         var valid: Int?
         var inFirstPass: [String]?
@@ -93,7 +86,7 @@ package final class ContextTrace {
     private func matches(in text: String) -> [String] {
         var seen = Set<String>()
         let folded = text.lowercased()
-        return (entry.extracted + entry.lunaSelected).filter {
+        return entry.extracted.filter {
             seen.insert($0).inserted
                 && AstraDictationReview.matchesWholeSpan(
                     $0.lowercased(), in: folded, requireUnique: false)

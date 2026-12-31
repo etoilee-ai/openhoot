@@ -8,7 +8,7 @@ package enum DictationReviewStatus: String, Sendable {
     case failed, filtered, stale, offered, copyOnly, applied, undone, uncertain
     case unscored, tooLong, astraUnchanged, astraInvalid, astraFailed, astraUnavailable, astraTimedOut
     case checking, interrupted, newRecording, astraDisconnected, astraRateLimited, astraRerouted, astraNotSignedIn
-    case astraUnsupported, astraClient, previewing, lunaReleased
+    case astraUnsupported, astraClient, previewing
 }
 
 /// The capsule at the bottom of the screen where speaking shows as a waveform: white for
@@ -123,15 +123,29 @@ package final class DictationModel {
             && (phase == .listening || phase == .finishing) && value.id == id
     }
 
+    /// This is a candidate for the same single insertion as the helper's final event.
+    /// The confirmed first pass is never inserted by this path.
+    package func reviewedDraft(
+        _ revision: String, for raw: DictationTranscript, automatic: Bool
+    ) -> DictationTranscript? {
+        guard automatic, phase == .finishing, owns(raw), raw.canDeliverReview,
+            raw.polishing, !raw.ended, !raw.failed, raw.unconfirmed.isEmpty,
+            !raw.text.isEmpty, revision.contains(where: { !$0.isWhitespace })
+        else { return nil }
+        var result = DictationTranscript(text: revision, ended: true, id: id)
+        result.recognitionMS = raw.recognitionMS
+        return result
+    }
+
     /// Validate the helper's two final-packet shapes before requesting an editor.
-    /// Both can reach Luna, even without visible text or dictionary entries.
+    /// Both can reach Astra, even without visible text or dictionary entries.
     package func canReview(
-        _ value: DictationTranscript, enabled: Bool, sensitive: Bool, hasLunaDraft: Bool = false
+        _ value: DictationTranscript, enabled: Bool, sensitive: Bool, hasReviewDraft: Bool = false
     ) -> Bool {
         guard enabled, !sensitive, eligibleInsertion(value), let risk = value.reviewRisk else { return false }
         if risk.shouldReview { return value.reviewTranscript?.isEmpty == false }
         // For lower scores the helper sent the first pass only in the preceding polishing packet.
-        return hasLunaDraft && value.reviewTranscript == nil
+        return hasReviewDraft && value.reviewTranscript == nil
     }
 
     /// An unidentified field gets a single scored draft, without local polish
@@ -143,10 +157,9 @@ package final class DictationModel {
     /// Each review path requires a complete and scored draft.
     private func eligibleInsertion(_ value: DictationTranscript) -> Bool {
         guard owns(value), value.ended, !value.failed, value.unconfirmed.isEmpty,
-            let risk = value.reviewRisk, (0...1).contains(risk.score),
+            value.reviewRisk?.isValid == true,
             let first = value.text.unicodeScalars.first, let last = value.text.unicodeScalars.last
         else { return false }
-        if let threshold = risk.threshold, !(threshold > 0 && threshold <= 1) { return false }
         // The verified insertion must match the final draft byte for byte after trimming.
         let trimmed = CharacterSet.whitespacesAndNewlines
         return !trimmed.contains(first) && !trimmed.contains(last)
@@ -192,7 +205,7 @@ package final class DictationModel {
 
     /// Follow the controller's actual decision. The same ID also receives later strip
     /// actions, which must never reopen a capsule or interrupt another recording.
-    package func reviewStatus(_ status: DictationReviewStatus, id: String, parallel: Bool = false) {
+    package func reviewStatus(_ status: DictationReviewStatus, id: String, ordinary: Bool = false) {
         guard self.id == id, kind == .input, !practice else { return }
         if phase == .verifyingReview {
             guard status == .checking else { return hide() }
@@ -203,8 +216,8 @@ package final class DictationModel {
         guard phase == .reviewing else { return }
         switch status {
         case .checking: break
-        case .astraTimedOut where parallel:
-            // A bounded check expiring is expected. Keep the diagnostic, not a second capsule.
+        case .astraTimedOut where ordinary:
+            // Leave the local draft in place without another capsule.
             hide()
         case .failed, .astraFailed, .astraUnavailable, .astraTimedOut, .astraDisconnected,
             .astraRateLimited, .astraRerouted, .astraNotSignedIn, .astraUnsupported, .astraClient:

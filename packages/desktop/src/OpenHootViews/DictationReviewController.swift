@@ -19,7 +19,7 @@ package final class DictationReviewController {
     private var lastStatus: DictationReviewStatus?
     private var onStatus: ((DictationReviewStatus) -> Void)?
     private var didChange: ((String, String) -> Void)?
-    private var didKeep: ((String) -> Void)?
+    private var didKeep: ((String, [String]) -> Void)?
     private var didUndo: (() -> Void)?
     private var anchor: CGRect?
     private var targetPID: pid_t?
@@ -46,12 +46,12 @@ package final class DictationReviewController {
     }
 
     package func begin(
-        id: String, original: String, editor: DictationEditor,
+        id: String, original: String, editor: DictationEditor, reviewedOriginal: String? = nil,
         astra: @escaping @MainActor () async -> DictationTranscript.AstraReview,
         cancelAstra: (@MainActor () -> Void)? = nil,
         autoReplace: (@MainActor () -> Bool)? = nil,
         status: @escaping (DictationReviewStatus) -> Void = { _ in },
-        didKeep: ((String) -> Void)? = nil,
+        didKeep: ((String, [String]) -> Void)? = nil,
         didUndo: (() -> Void)? = nil,
         didChange: @escaping (String, String) -> Void
     ) {
@@ -80,7 +80,9 @@ package final class DictationReviewController {
         action = Task { [weak self] in
             guard !Task.isCancelled, self?.id == id else { return }
             let permitted: Bool
-            if let reviewOwnDraft = editor.reviewOwnDraft {
+            // An active destination permits reviewing our draft, but cannot prove
+            // that an already polished paste landed before dictionary learning.
+            if reviewedOriginal == nil, let reviewOwnDraft = editor.reviewOwnDraft {
                 permitted = reviewOwnDraft()
             } else {
                 permitted = await editor.confirmsDraft(original)
@@ -92,16 +94,27 @@ package final class DictationReviewController {
             }
             // Only editor verification uses this timer. Review follows the active capture.
             self?.expiry?.cancel()
+            if let reviewedOriginal {
+                // The first insertion was already the final text. Compare only for name
+                // learning. There was no editor replacement to offer to undo.
+                let words = await Task.detached(priority: .utility) {
+                    DictationCorrections(original: reviewedOriginal, polished: original)?
+                        .forConfirmation().wordPairs.map(\.replacement) ?? []
+                }.value
+                guard !Task.isCancelled, self?.id == id else { return }
+                self?.didKeep?(original, words)
+                self?.end(.applied)
+                return
+            }
             self?.update(.checking)
             guard !Task.isCancelled, self?.id == id else { return }
             let result = await astra()
             guard !Task.isCancelled, self?.id == id else { return }
-            self?.receive(result, original: original)
+            await self?.receive(result, original: original)
         }
     }
 
-    private func receive(_ result: DictationTranscript.AstraReview, original: String) {
-        action = nil
+    private func receive(_ result: DictationTranscript.AstraReview, original: String) async {
         if let failure = result.failure {
             let reason: DictationReviewStatus =
                 switch failure {
@@ -120,17 +133,36 @@ package final class DictationReviewController {
                 }
             return end(reason)
         }
+        if let polished = result.polishedText {
+            if polished == original { return await finishUnchanged(original) }
+            guard
+                let batch = DictationCorrections(original: original, polished: polished, hints: result.comparisonHints)
+            else {
+                return end(.astraInvalid)
+            }
+            self.batch = batch
+            return locateBatch()
+        }
         guard !result.edits.isEmpty else {
             guard (result.returnedCount ?? 0) == 0 else { return end(.filtered) }
-            // Only a successful review can confirm an unchanged draft.
-            didKeep?(original)
-            return end(result.releasedByLuna ? .lunaReleased : .astraUnchanged)
+            return await finishUnchanged(original)
         }
         guard let batch = DictationCorrections(original: original, edits: result.edits) else {
             return end(.astraInvalid)
         }
         self.batch = batch
         locateBatch()
+    }
+
+    private func finishUnchanged(_ original: String) async {
+        // No replacement will verify this paste. Only native readback can confirm it
+        // for learning, without selecting or copying text in an opaque editor.
+        if didKeep != nil, let editor, let id {
+            let confirmed = await editor.confirmsDraft(original)
+            guard !Task.isCancelled, self.id == id else { return }
+            if confirmed { didKeep?(original, []) }
+        }
+        end(.astraUnchanged)
     }
 
     private func locateBatch() {
@@ -142,8 +174,11 @@ package final class DictationReviewController {
             guard let position else { return self.end(.stale) }
             self.anchor = position.anchor
             self.targetPID = position.targetPID
+            if batch.isPolish, self.autoReplace?() == false { return self.end(.interrupted) }
             self.copyOnly = !position.canReplace
             if !self.copyOnly, position.canUndo, self.autoReplace?() == true {
+                // Whole revisions go straight to the editor. Word comparisons follow the write.
+                if batch.isPolish { return self.handle(.approve) }
                 self.update(.previewing)
                 return self.show(.preview(batch))
             }
@@ -171,6 +206,9 @@ package final class DictationReviewController {
                 self?.dismiss()
             })
         guard presentation == token, let editor, let batch else { return }
+        if batch.isPolish {
+            guard case .applied(_, confirmed: true) = content, batch.hasComparisons else { return }
+        }
         // The preview dwell starts after the original marks are on screen. When
         // geometry is unavailable the strip itself marks the affected words.
         highlights = Task { [weak self, applied] in
@@ -194,7 +232,7 @@ package final class DictationReviewController {
         guard action == nil, let id, var batch, let editor else { return }
         switch event {
         case .skip(let index):
-            guard !applied else { return }
+            guard !applied, !batch.isPolish else { return }
             batch.exclude(index)
             guard !batch.changes.isEmpty else { return dismiss() }
             self.batch = batch
@@ -233,7 +271,6 @@ package final class DictationReviewController {
                 }
                 let result = await editor.replace(before, after)
                 guard let self, !Task.isCancelled, self.id == id else { return }
-                self.action = nil
                 switch result {
                 case .changed, .changedWithoutEndCaret:
                     self.didChange?(before, after)
@@ -242,17 +279,20 @@ package final class DictationReviewController {
                         return self.end(.undone)
                     }
                     // The text is verified even when the editor cannot restore the caret for Undo.
-                    self.didKeep?(after)
-                    guard result == .changed else { return self.end(.applied) }
-                    self.offerUndo(batch, confirmed: true)
+                    guard result == .changed else {
+                        self.didKeep?(after, [])
+                        return self.end(.applied)
+                    }
+                    await self.offerUndo(batch, confirmed: true)
                 case .pasteSent:
                     // An opaque editor gives us no receipt. Keep the monitored Undo
                     // opportunity, but never commit history or learning on dispatch.
                     guard !undo, editor.usesKeyboardVerification, editor.reviewOwnDraft?() == true
                     else { return self.end(.uncertain) }
-                    self.offerUndo(batch, confirmed: false)
+                    await self.offerUndo(batch, confirmed: false)
                 case .unsupported:
                     if undo { return self.notice(L10n.text("请在输入框内撤销", "Undo in your editor")) }
+                    self.action = nil
                     self.autoReplace = nil
                     self.copyOnly = true
                     self.update(.copyOnly)
@@ -265,11 +305,29 @@ package final class DictationReviewController {
         }
     }
 
-    private func offerUndo(_ batch: DictationCorrections, confirmed: Bool) {
-        update(confirmed ? .applied : .uncertain)
+    private func offerUndo(_ batch: DictationCorrections, confirmed: Bool) async {
+        // The text is already in the editor. Keep tokenization off the UI thread
+        // and discard a late comparison if the user has continued typing.
+        let confirmation: DictationCorrections
+        if batch.isPolish {
+            confirmation = await Task.detached(priority: .userInitiated) { batch.forConfirmation() }.value
+            guard !Task.isCancelled else { return }
+        } else {
+            confirmation = batch
+        }
+        action = nil
+        let words = confirmation.wordPairs
+        if confirmed {
+            // Only final spellings, never a whole rewrite, can become learning candidates.
+            didKeep?(confirmation.revised, confirmation.isPolish ? words.map(\.replacement) : [])
+        }
+        let status: DictationReviewStatus = confirmed ? .applied : .uncertain
+        guard !words.isEmpty else { return end(status) }
         applied = true
         autoReplace = nil
-        show(.applied(batch, confirmed: confirmed), for: .seconds(5))
+        self.batch = confirmation
+        update(status)
+        show(.applied(confirmation, confirmed: confirmed), for: .seconds(5))
     }
 
     private func notice(_ text: String) {

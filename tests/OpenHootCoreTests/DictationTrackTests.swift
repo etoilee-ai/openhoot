@@ -99,6 +99,28 @@ final class DictationTrackTests: XCTestCase {
         XCTAssertNil(failed.reviewRisk)
     }
 
+    func testOnlyConfirmedFirstPassCanGrantDirectInsertion() throws {
+        let encoder = JSONEncoder()
+        let decoder = JSONDecoder()
+        var raw = DictationTranscript(text: "A draft", id: "owner")
+        raw.polishing = true
+        let legacy = try encoder.encode(raw)
+        XCTAssertFalse(try decoder.decode(DictationTranscript.self, from: legacy).canDeliverReview)
+        raw.canDeliverReview = true
+        let payload = try encoder.encode(raw)
+        XCTAssertTrue(try decoder.decode(DictationTranscript.self, from: payload).canDeliverReview)
+        for (key, value) in [
+            "ended": true, "id": "", "unconfirmed": "?", "failed": true, "polishing": false, "text": "",
+        ] as [String: Any] {
+            var frame = try XCTUnwrap(JSONSerialization.jsonObject(with: payload) as? [String: Any])
+            frame[key] = value
+            let invalid = try JSONSerialization.data(withJSONObject: frame)
+            XCTAssertFalse(try decoder.decode(DictationTranscript.self, from: invalid).canDeliverReview, key)
+        }
+        raw.ended = true
+        XCTAssertFalse(try String(decoding: encoder.encode(raw), as: UTF8.self).contains("canDeliverReview"))
+    }
+
     func testEarlyReviewRequiresAnExplicitTaggedRequestAndASeparateEvent() throws {
         let encoder = JSONEncoder()
         let decoder = JSONDecoder()

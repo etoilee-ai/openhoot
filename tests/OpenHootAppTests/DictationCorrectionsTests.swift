@@ -4,6 +4,84 @@ import OpenHootPresentation
 import Testing
 
 struct DictationCorrectionsTests {
+    @Test func completeRevisionHighlightsOnlyFinalSpellingsAtTheirActualPositions() throws {
+        let draft = "嗯，雷卡和陈林宝一起看 OpenHud 的演示。"
+        let revision = "👩🏽‍💻 晨琳宝看 OpenHoot 的演示。\n再看 Raycast。"
+        let review = try #require(
+            DictationCorrections(
+                original: draft, polished: revision,
+                hints: [
+                    .init(original: "雷卡", replacement: "Raycast"),
+                    .init(original: "陈林宝", replacement: "晨琳宝"),
+                    .init(original: "OpenHud", replacement: "OpenHood"),
+                ]))
+        #expect(review.wordPairs.isEmpty)
+        let display = review.forConfirmation()
+        #expect(
+            display.wordPairs.map { "\($0.original) → \($0.replacement)" } == [
+                "陈林宝 → 晨琳宝", "OpenHud → OpenHoot", "雷卡 → Raycast",
+            ])
+        #expect(display.changes.isEmpty && display.revised == revision)
+        #expect(display.wordRanges(applied: false).isEmpty)
+        let ranges = display.wordRanges(applied: true)
+        for pair in display.wordPairs {
+            #expect(ranges[pair.id] == (revision as NSString).range(of: pair.replacement))
+        }
+    }
+
+    @Test func longRevisionShowsRepeatedCorrectionsOnceAndFindsTheLastChange() throws {
+        let middle = String(repeating: "后续还要核对设计稿。", count: 400)
+        let draft = "交给雷卡。再问雷卡。" + middle + "最后发给 OpenHud。"
+        let revised = "交给 Raycast。再问 Raycast。" + middle + "最后发给 OpenHoot。"
+        let batch = try #require(DictationCorrections(original: draft, polished: revised)).forConfirmation()
+        #expect(batch.wordPairs.map(\.replacement) == ["Raycast", "OpenHoot"])
+        #expect(batch.wordRanges(applied: true).count == 3)
+        #expect(batch.revised == revised)
+    }
+
+    @Test func absentOrUnadoptedHintsCannotClaimAnUnrelatedWord() throws {
+        let hints: [DictationTranscript.AstraReview.Edit] = [
+            .init(original: "Nuna", replacement: "Luna"), .init(original: "Nuna", replacement: "Nova"),
+        ]
+        for revision in ["Meet Nuna and Luna.", "Meet Nuna and NovaCore.", "Meet Nuna."] {
+            let batch = try #require(DictationCorrections(original: "Meet Nuna!", polished: revision, hints: hints))
+            #expect(batch.forConfirmation().wordPairs.isEmpty)
+        }
+    }
+
+    @Test func restructuringAndPunctuationDoNotMakeWordPairs() throws {
+        let batch = try #require(
+            DictationCorrections(
+                original: "嗯，把文稿发给我，今天发。", polished: "今天把文稿发给我。"))
+        #expect(batch.forConfirmation().wordPairs.isEmpty)
+        let spacing = try #require(
+            DictationCorrections(original: "给Luna校对。用Astra。", polished: "给 Luna 校对。\n用 Astra。"))
+        #expect(spacing.forConfirmation().wordPairs.isEmpty)
+    }
+
+    @Test func punctuationFillerRemovalAndListsDoNotCountAsWordCorrections() throws {
+        for (draft, revision) in [
+            ("现在热词提取这个环节的整体耗时是多少", "现在热词提取这个环节的整体耗时是多少？"),
+            ("嗯，周三，不对，周四发给设计组。那个，报价页先别删。", "1. 周四发给设计组。\n2. 报价页先别删。"),
+            ("Um, we should check the draft and, uh, send it out.", "We should check the draft and send it out."),
+        ] {
+            let batch = try #require(DictationCorrections(original: draft, polished: revision)).forConfirmation()
+            #expect(batch.revised == revision)
+            #expect(batch.wordPairs.isEmpty)
+            #expect(batch.wordRanges(applied: true).isEmpty)
+        }
+    }
+
+    @Test func repeatedProductUsesTheEditedOccurrenceAndLeavesTheStoreAlone() throws {
+        let batch = try #require(
+            DictationCorrections(
+                original: "Google Play 上找 Play Android。", polished: "Google Play 上找 Playyy Android。"))
+        let display = batch.forConfirmation()
+        #expect(display.wordPairs.map(\.original) == ["Play"])
+        #expect(display.wordPairs.map(\.replacement) == ["Playyy"])
+        #expect(display.wordRanges(applied: true)[0] == (display.revised as NSString).range(of: "Playyy"))
+    }
+
     @Test func exactContextMarksJustTheRepeatedWordEvenAfterAnEmojiAndAnotherEdit() throws {
         let source = "📱 甲在 Google Play 上找 Play Android。"
         var batch = try #require(
