@@ -2,9 +2,7 @@ package enum StreamingTextAlignment {
     /// Find the closest prefix of the new hypothesis to the text already published.
     /// Strip exact agreement first. A prefix longer than twice the unmatched length
     /// costs more edits than deleting the entire unmatched part.
-    package static func boundary(
-        of committed: String, in text: String, maximumRevision: Int? = nil
-    ) -> String.Index {
+    package static func boundary(of committed: String, in text: String) -> String.Index {
         var start = text.startIndex
         var old = committed.startIndex
         while start < text.endIndex, old < committed.endIndex, text[start] == committed[old] {
@@ -14,8 +12,6 @@ package enum StreamingTextAlignment {
         if old == committed.endIndex || start == text.endIndex { return start }
         let source = committed[old...]
         let count = source.count
-        // A live editor can defer a large rewrite to the final transcript.
-        if let maximumRevision, count > maximumRevision { return text.endIndex }
         let candidates = Array(text[start...].prefix(2 * count))
         var costs = Array(0...candidates.count)
         for (i, character) in source.enumerated() {
