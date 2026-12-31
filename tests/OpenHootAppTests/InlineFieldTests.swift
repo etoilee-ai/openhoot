@@ -35,6 +35,44 @@ struct InlineFieldTests {
         #expect(replacement.text == "这周\r\n周五")
     }
 
+    @Test func firstPasteCanConsumeTheOnlyEmptyLineAndRestoreItOnClear() throws {
+        // An empty contenteditable paragraph reports one newline at caret zero.
+        let start = CFRange(location: 0, length: 0)
+        let empty = try #require(InlineField(start: start, text: "", count: 1))
+        let first = try #require(empty.replacing(with: "周五见。"))
+        let caret = CFRange(location: 4, length: 0)
+        let draft = try #require(
+            first.afterFirstPaste(cursor: caret, count: 4) { range in
+                #expect(range.location == 0 && range.length == 4)
+                return "周五见。"
+            })
+        #expect(draft.count == 4)
+        #expect(draft.edit(to: "周五见。今天下午")?.text == "今天下午")
+        let grown = try #require(draft.replacing(with: "周五见。今天下午"))
+        #expect(grown.count == 8)
+        #expect(grown.edit(to: "今天下午三点。")?.selection == NSRange(location: 0, length: 8))
+        let final = try #require(grown.replacing(with: "今天下午三点。"))
+        #expect(final.count == 7)
+        let cleared = try #require(final.replacing(with: ""))
+        #expect(cleared.count == 1)
+        #expect(cleared.caret == empty.caret)
+        #expect(cleared.replacing(with: "再来")?.count == 2)
+    }
+
+    @Test func anEmptyLineCannotExcuseAChangedDraftOrAnUnrelatedMissingCharacter() throws {
+        let start = CFRange(location: 0, length: 0)
+        let caret = CFRange(location: 4, length: 0)
+        let first = try #require(InlineField(start: start, text: "周五见。", count: 5))
+        #expect(first.afterFirstPaste(cursor: caret, count: 4) { _ in "周四见。" } == nil)
+        #expect(first.afterFirstPaste(cursor: caret, count: 4) { _ in nil } == nil)
+        let selected = CFRange(location: 0, length: 4)
+        #expect(first.afterFirstPaste(cursor: selected, count: 4) { _ in "周五见。" } == nil)
+        let suffix = try #require(first.afterFirstPaste(cursor: caret, count: 5) { _ in "周五见。" })
+        #expect(suffix.replacing(with: "再来")?.count == 3)
+        let other = try #require(InlineField(start: start, text: "周五见。", count: 6))
+        #expect(other.afterFirstPaste(cursor: caret, count: 5) { _ in "周五见。" } == nil)
+    }
+
     @Test func firstPasteReanchorsAfterPlaceholderOrMarkerMoves() throws {
         let before = CFRange(location: 17, length: 0)
         let planned = try #require(InlineField(start: before, text: "周五见", count: 25))

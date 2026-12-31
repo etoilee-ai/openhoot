@@ -6,6 +6,7 @@ struct InlineField {
     let text: String
     let range: NSRange
     let count: Int
+    private var restoresEmptyLine = false
     var caret: NSRange { NSRange(location: range.upperBound, length: 0) }
 
     init?(start: CFRange?, text: String, count: Int?) {
@@ -18,6 +19,12 @@ struct InlineField {
     }
 
     func replacing(with replacement: String) -> Self? {
+        if restoresEmptyLine {
+            var next = Self(
+                start: CFRange(location: 0, length: 0), text: replacement, count: max(1, replacement.utf16.count))
+            next?.restoresEmptyLine = true
+            return next
+        }
         let remaining = count - range.length
         guard replacement.utf16.count < NSNotFound - remaining else { return nil }
         return Self(
@@ -31,10 +38,12 @@ struct InlineField {
         guard let cursor, let actualCount, !text.isEmpty else { return nil }
         let start = CFRange(location: range.location, length: 0)
         let originalCount = count - range.length
+        // An empty rich-text paragraph may expose one newline that disappears on input.
+        // It can only account for a missing unit if the draft now occupies the entire field.
+        let consumedEmptyLine = start.location == 0 && originalCount == 1 && actualCount == range.length
         let location: Int
         if cursor.location == range.upperBound {
-            // The caret can arrive before the character count. Do not adopt the old count.
-            guard actualCount == count else { return nil }
+            guard actualCount == count || consumedEmptyLine else { return nil }
             location = range.location
         } else if PasteVerification.PasteAnchor(
             before: start, originalCount: originalCount, cursor: cursor, count: actualCount, draft: text) != nil
@@ -47,9 +56,10 @@ struct InlineField {
             guard case .range(let candidate) = selection else { return nil }
             location = candidate.location
         }
-        guard let draft = Self(start: CFRange(location: location, length: 0), text: text, count: actualCount),
+        guard var draft = Self(start: CFRange(location: location, length: 0), text: text, count: actualCount),
             draft.matches(cursor, selected: false, read: read)
         else { return nil }
+        draft.restoresEmptyLine = consumedEmptyLine
         return draft
     }
 

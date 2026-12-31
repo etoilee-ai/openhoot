@@ -73,7 +73,7 @@ final class InlineDictationTests: XCTestCase {
             locate: local.editor.locate,
             replace: { await paste($0, $1) == .verified ? .changed : .stale })
         let session = InlineDictation {
-            .init(app: local.app, bundleID: nil, editor: reviewer, update: paste)
+            .init(app: local.app, bundleID: nil, editor: reviewer) { await paste($0, $1) }
         }
         session.preview("周五")
         try await waitForLayout(in: view) { view.string == "A周五|B" }
