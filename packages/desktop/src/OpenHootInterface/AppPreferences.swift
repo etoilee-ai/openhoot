@@ -13,12 +13,22 @@ package enum AppPreferences {
     package static let speakingDisplayKey = "openhoot.speakingDisplay"
 
     package enum SpeakingDisplay: String, CaseIterable, Sendable {
-        case voice, bottom, cursor
+        case voice, bottom
+        case cursor = "inline"
 
         /// Only the all-fields switch opted into drafts in unverified and password fields.
         package init(choice: String?, liveText: Bool) {
-            self = choice.flatMap(Self.init(rawValue:)) ?? (liveText ? .bottom : .voice)
+            // The old "cursor" preview never authorized typing into another app.
+            if let choice {
+                self = Self(rawValue: choice) ?? .voice
+            } else {
+                self = liveText ? .bottom : .voice
+            }
         }
+    }
+
+    package static var inlineDictationEnabled: Bool {
+        UserDefaults.standard.string(forKey: speakingDisplayKey) == SpeakingDisplay.cursor.rawValue
     }
 
     /// Preferences are independent of the current Codex connection.

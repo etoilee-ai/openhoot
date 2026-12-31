@@ -64,6 +64,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     var privateDictationID: String?
     /// A double press keeps the first press's destination when dictation becomes a spoken task.
     var captureOrigin: CaptureOrigin?
+    var inlineDictation: InlineDictation?
     var localVocabularyTarget: (id: String, origin: CaptureOrigin)?
     /// A spoken task can observe Escape in other apps with Accessibility permission.
     var escapeMonitor: Any?
@@ -597,6 +598,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         callDetection?.cancel()
         reminders.sleep()
         reviewResidentsEnabled = nil
+        discardInlineDictation()
         cancelAstraReview()
         cancelDictionaryLearning()
         WordReviewResidents.shutdown()

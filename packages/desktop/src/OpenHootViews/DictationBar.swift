@@ -20,17 +20,16 @@ package final class DictationBarController {
 
     private let model: DictationModel
     private let panel: NSPanel
-    private let cursor: DictationCursorWindow
 
-    static func overlay(size: CGSize) -> NSPanel {
-        let panel = NSPanel(
-            contentRect: CGRect(origin: .zero, size: size),
+    package init(model: DictationModel, meter: LevelMeter) {
+        self.model = model
+        panel = NSPanel(
+            contentRect: CGRect(origin: .zero, size: Self.canvas),
             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
         panel.isOpaque = false
         panel.backgroundColor = .clear
-        // Both overlays draw their own shadow as the text changes width.
+        // The window would keep the shadow of the capsule's first width; the capsule draws its own.
         panel.hasShadow = false
-        panel.animationBehavior = .none
         panel.level = .statusBar
         panel.collectionBehavior = [
             .canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle,
@@ -39,16 +38,9 @@ package final class DictationBarController {
         panel.canHide = false
         panel.isReleasedWhenClosed = false
         panel.becomesKeyOnlyIfNeeded = true
-        // Neither the waveform nor the draft should intercept clicks in the editor.
+        // The capsule only reports status. Approval stays beside the editor.
         panel.ignoresMouseEvents = true
-        return panel
-    }
-
-    package init(model: DictationModel, meter: LevelMeter) {
-        self.model = model
-        panel = Self.overlay(size: Self.canvas)
-        cursor = DictationCursorWindow(bar: panel)
-        let host = NSHostingView(rootView: DictationBarView(model: model, meter: meter, showByPointer: cursor.update))
+        let host = NSHostingView(rootView: DictationBarView(model: model, meter: meter))
         host.sizingOptions = []
         panel.contentView = host
         follow()
@@ -67,7 +59,6 @@ package final class DictationBarController {
     }
 
     private func update() {
-        if model.phase != .listening || model.kind != .input { cursor.stop() }
         guard model.visible else {
             panel.orderOut(nil)
             return
@@ -75,7 +66,7 @@ package final class DictationBarController {
         guard !panel.isVisible else { return }
         let pointer = NSEvent.mouseLocation
         let screen =
-            NSScreen.screens.first { NSMouseInRect(pointer, $0.frame, false) } ?? NSScreen.main
+            NSScreen.screens.first { $0.frame.contains(pointer) } ?? NSScreen.main
             ?? NSScreen.screens.first
         guard let area = screen?.visibleFrame else { return }
         // The capsule sits centred in the canvas, so its bottom stays `margin` above the Dock.
@@ -93,7 +84,6 @@ package final class DictationBarController {
 struct DictationBarView: View {
     let model: DictationModel
     let meter: LevelMeter
-    let showByPointer: (String?) -> Void
     var preference = SpeakingPreference()
     @ReduceMotion private var reduceMotion
 
@@ -104,10 +94,7 @@ struct DictationBarView: View {
     }
 
     private var capsule: some View {
-        let display = preference.display
-        let draft = display == .voice ? nil : model.liveCaption
-        let byPointer = display == .cursor && model.kind == .input
-        let caption = byPointer ? nil : draft
+        let caption = preference.display == .bottom ? model.liveCaption : nil
         // Switch directly from the waveform to the labelled progress view.
         let animate =
             !reduceMotion && model.phase != .finishing && model.phase != .verifyingReview && model.phase != .reviewing
@@ -118,8 +105,7 @@ struct DictationBarView: View {
             .animation(animate ? .easeOut(duration: 0.2) : nil, value: caption)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(model.spoken ?? "")
-            .accessibilityValue(draft ?? "")
-            .onChange(of: byPointer ? draft : nil, initial: true) { _, words in showByPointer(words) }
+            .accessibilityValue(caption ?? "")
     }
 
     @ViewBuilder private func content(caption: String?) -> some View {

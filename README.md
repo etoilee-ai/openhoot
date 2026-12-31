@@ -50,7 +50,7 @@ Codex can send [audio and text to OpenAI](#privacy) and use subscription credits
 
 ### More ways to dictate
 
-- [**While you speak**](docs/guides/usage.md#live-text) lets you preview words beside the mouse pointer or at the bottom of the screen. You can also keep just the waveform at the bottom.
+- [**While you speak**](docs/guides/usage.md#live-text) lets you keep just the waveform at the bottom, preview words there or type live drafts at the caret in supported text fields.
 - [**Local polish**](docs/guides/usage.md#polish) can remove repetitions and add punctuation. “Meet me at at three” becomes “Meet me at three.”
 - [**Include system audio in dictation**](docs/guides/usage.md#microphone-and-system-audio) captures both sides of a call. With speech from other apps, OpenHoot labels your microphone `You` and the other apps `Them`. Get everyone’s permission first.
 

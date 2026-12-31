@@ -10,6 +10,7 @@ protocol DictationDraftVerification: Sendable {
 actor PasteVerification: DictationDraftVerification {
     private(set) var original: (pid: pid_t, field: AXUIElement, selection: CFRange?)?
     private(set) var pasteVerified = false
+    var inlineDraft: InlineField?
     private var originalCount: Int?
     private var pasted: PasteAnchor?
 

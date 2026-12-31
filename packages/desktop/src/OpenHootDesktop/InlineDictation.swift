@@ -1,0 +1,122 @@
+import AppKit
+import Carbon.HIToolbox
+
+/// One recording owns at most one range. Never paste a second copy after an uncertain edit.
+@MainActor
+package final class InlineDictation {
+    @MainActor
+    struct Target {
+        let app: String
+        let bundleID: String?
+        let editor: DictationEditor
+        let update: @MainActor (String, String) async -> Bool
+
+        static func local(_ view: NSTextView, active: @escaping @MainActor (NSTextView) -> Bool) -> Self? {
+            let start = view.selectedRange().location
+            let delegate = view.delegate
+            let current: @MainActor (NSTextView) -> Bool = { [weak delegate] field in
+                active(field) && field.delegate === delegate && field.isEditable && !field.hasMarkedText()
+                    && !(field.delegate is NSSecureTextField) && (!field.isFieldEditor || field.delegate != nil)
+                    && !IsSecureEventInputEnabled() && field.selectedRanges.count == 1
+            }
+            guard current(view), view.selectedRange().length == 0, let count = view.textStorage?.length,
+                let initial = InlineField(start: CFRange(location: start, length: 0), text: "", count: count)
+            else { return nil }
+            @MainActor func matches(_ draft: InlineField) -> Bool {
+                guard current(view), let storage = view.textStorage, storage.length == draft.count,
+                    view.selectedRange() == draft.caret
+                else { return false }
+                return storage.mutableString.substring(with: draft.range).utf16.elementsEqual(draft.text.utf16)
+            }
+            return Target(
+                app: NSRunningApplication.current.localizedName ?? "",
+                bundleID: NSRunningApplication.current.bundleIdentifier,
+                editor: .local(view, start: start, active: current)
+            ) { before, after in
+                guard let old = initial.replacing(with: before), let next = initial.replacing(with: after),
+                    matches(old)
+                else { return false }
+                if !before.utf16.elementsEqual(after.utf16) { view.insertText(after, replacementRange: old.range) }
+                return matches(next)
+            }
+        }
+    }
+
+    private let destination: Task<Target?, Never>
+    private var writer: Task<Void, Never>?
+    private var pending: String?
+    private var written: String?
+    private var interrupted = false
+    private var stopped = false
+
+    package convenience init(origin: CaptureOrigin) {
+        self.init {
+            guard let pid = origin.pid, let app = NSWorkspace.shared.frontmostApplication,
+                app.processIdentifier == pid, !IsSecureEventInputEnabled()
+            else { return nil }
+            if pid == getpid() {
+                guard let view = NSApp.keyWindow?.firstResponder as? NSTextView else { return nil }
+                return Target.local(view) { NSApp.isActive && NSApp.keyWindow?.firstResponder === $0 }
+            }
+            let check = PasteVerification()
+            guard await check.prepareInline(pid: pid, origin: origin.field.value) else { return nil }
+            return Target(app: app.localizedName ?? "", bundleID: app.bundleIdentifier, editor: .external(check)) {
+                await check.updateInline(from: $0, to: $1)
+            }
+        }
+    }
+
+    init(prepare: @escaping @MainActor () async -> Target?) {
+        destination = Task { await prepare() }
+    }
+
+    /// Recognizers revise the whole phrase. Coalesce packets while an editor is busy.
+    package func preview(_ text: String) {
+        guard !stopped, !interrupted else { return }
+        pending = text
+        guard writer == nil else { return }
+        writer = Task {
+            defer { writer = nil }
+            guard let target = await destination.value else { return }
+            while let next = pending, !stopped {
+                pending = nil
+                let previous = written ?? ""
+                if previous.utf16.elementsEqual(next.utf16) { continue }
+                guard await target.update(previous, next) else {
+                    interrupted = true
+                    return
+                }
+                written = next
+            }
+        }
+    }
+
+    package func stopUpdating() {
+        stopped = true
+        pending = nil
+    }
+
+    package func discard() {
+        stopUpdating()
+        Task {
+            await writer?.value
+            guard !interrupted, let written, !written.isEmpty, let target = await destination.value else { return }
+            _ = await target.update(written, "")
+        }
+    }
+
+    /// Only an untouched destination can use normal final insertion.
+    func finish(_ text: String, review: Bool, board: NSPasteboard) async
+        -> (TextInsertion.Outcome, DictationEditor?, String?)?
+    {
+        stopUpdating()
+        let generation = board.changeCount
+        await writer?.value
+        guard interrupted || written != nil, let target = await destination.value else { return nil }
+        guard !interrupted, let written, await target.update(written, text) else {
+            guard generation == board.changeCount else { return (.copyFailed(concealed: true), nil, nil) }
+            return (TextInsertion.copy(text, to: board, concealed: true), nil, nil)
+        }
+        return (.inserted(app: target.app), review ? target.editor : nil, target.bundleID)
+    }
+}
