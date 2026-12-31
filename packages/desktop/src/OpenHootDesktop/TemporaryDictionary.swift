@@ -10,6 +10,7 @@ package final class DictionaryLearning {
         let original: String
         let context: [String]
         let privateNames: [String]
+        let candidates: [String]
         let edits: [DictationTranscript.AstraReview.Edit]
     }
 
@@ -36,20 +37,26 @@ package final class DictionaryLearning {
     }
 
     func stage(
-        original: String, context: [String], privateNames: [String], edits: [DictationTranscript.AstraReview.Edit]
+        original: String, context: [String], privateNames: [String], edits: [DictationTranscript.AstraReview.Edit],
+        candidates: [String] = []
     ) {
-        guard enabled(), !privateNames.isEmpty || !edits.isEmpty else { return }
-        staged = Evidence(original: original, context: context, privateNames: privateNames, edits: edits)
+        guard enabled() else { return }
+        staged = Evidence(
+            original: original, context: context, privateNames: privateNames, candidates: candidates, edits: edits)
     }
 
     /// Save collected names that survived editing before asking Luna about other
     /// corrections. Both writes belong to the same delivery and share one undo.
     package func keep(
-        _ draft: String, in dictionary: ProofreadingDictionary, finished: @escaping @MainActor () -> Void = {}
+        _ draft: String, in dictionary: ProofreadingDictionary, corrected: [String] = [],
+        finished: @escaping @MainActor () -> Void = {}
     ) {
         let evidence = staged
         staged = nil
-        guard let evidence, enabled(), !draft.isEmpty else { return finished() }
+        guard let evidence, enabled(), !draft.isEmpty,
+            !evidence.privateNames.isEmpty || !evidence.edits.isEmpty || !evidence.candidates.isEmpty
+                || !corrected.isEmpty
+        else { return finished() }
         work = Task(priority: .utility) { [self] in
             defer {
                 work = nil
@@ -78,22 +85,31 @@ package final class DictionaryLearning {
             // Re-learning a spelling marks it as reused by a later delivery and
             // would prevent this delivery from undoing the first write.
             var seen = Set(direct.map(ProofreadingDictionary.normalized))
-            // Screen spellings have already been classified. A broader correction
-            // or a later classifier must not promote a rejected screen phrase.
-            let corrections = dictionary.allowedTemporaryHints(evidence.edits.map(\.replacement)).filter {
-                !visible($0) && !seen.contains(ProofreadingDictionary.normalized($0))
+            // Extraction supplies candidates, not a decision to save them. Only classify
+            // the spellings that made it into the retained draft.
+            let hints = dictionary.allowedTemporaryHints(evidence.candidates).filter {
+                AstraWordReviewExchange.validSpelling($0) && visible($0) && contains($0, in: draft)
+                    && !seen.contains(ProofreadingDictionary.normalized($0))
+            }
+            let replacements =
+                evidence.edits.map(\.replacement) + corrected.filter(AstraWordReviewExchange.validSpelling)
+            let corrections = dictionary.allowedTemporaryHints(replacements).filter {
+                (!visible($0) || hints.contains($0) || corrected.contains($0))
+                    && !seen.contains(ProofreadingDictionary.normalized($0))
                     && contains($0, in: draft) && !contains($0, in: evidence.original)
             }
-            guard !corrections.isEmpty else { return }
-            let result = await classify(draft, [], corrections)
+            guard !corrections.isEmpty || !hints.isEmpty else { return }
+            let result = await classify(draft, hints, corrections)
             guard !Task.isCancelled, enabled() else { return }
             guard let result else {
                 InputDiagnostics.record("dictionary", "classification-unavailable")
                 return
             }
             let names = result.filter { name in
-                AstraWordReviewExchange.validSpelling(name) && !visible(name) && contains(name, in: draft)
-                    && !contains(name, in: evidence.original) && corrections.contains { contains(name, in: $0) }
+                AstraWordReviewExchange.validSpelling(name) && contains(name, in: draft)
+                    && (hints.contains(name)
+                        || ((!visible(name) || corrected.contains(name)) && !contains(name, in: evidence.original)
+                            && corrections.contains { contains(name, in: $0) }))
                     && seen.insert(ProofreadingDictionary.normalized(name)).inserted
             }
             do {
@@ -168,6 +184,7 @@ final class TemporaryDictionary {
     private let prepareExtraction: @MainActor () -> Void
     private let cancelExtraction: @MainActor () -> Void
     private let extract: Extract?
+    private let extractDuringRecording: Bool
     private let frame: DictationContextReader.WindowFrame?
     private var recording = false
     private var sealed = false
@@ -233,7 +250,8 @@ final class TemporaryDictionary {
         self.verifyEditor = verifyEditor
         self.prepareExtraction = prepareExtraction
         self.cancelExtraction = cancelExtraction
-        self.extract = extractDuringRecording ? extract : nil
+        self.extract = extract
+        self.extractDuringRecording = extractDuringRecording
         self.enabled = enabled
         guard enabled() else { return }
         if !extractDuringRecording { trace?.entry.extraction = "disabled" }
@@ -272,7 +290,7 @@ final class TemporaryDictionary {
     func recordingStarted() {
         guard !recording, !sealed else { return }
         recording = true
-        guard extract != nil, enabled(), work != nil, phase == .reading || phase == .ready,
+        guard extractDuringRecording, extract != nil, enabled(), work != nil, phase == .reading || phase == .ready,
             reading?.mayUse() != false
         else { return }
         extractionState = .preparing
@@ -395,6 +413,12 @@ final class TemporaryDictionary {
     var current: Bool { verified && enabled() && reading?.mayUse() == true }
     var candidates: [String]? { current ? extracted : nil }
 
+    /// Extraction verifies the recording's source before it starts. The separate
+    /// check at release belongs to the final local decoder vocabulary.
+    var recordingCandidates: [String]? {
+        !sealed && enabled() && reading?.mayUse() == true ? extracted : nil
+    }
+
     /// A deferred window uses only the frame already captured for this recording.
     func verifiedLines() async -> [String] {
         guard current, let reading else { return [] }
@@ -404,6 +428,22 @@ final class TemporaryDictionary {
             return []
         }
         return reading.lines
+    }
+
+    /// Only a verified paste can authorize extracting one-use spellings from this local snapshot.
+    func deferredNames() async -> [String] {
+        let body = await verifiedLines()
+        guard !body.isEmpty, let extract else { return [] }
+        extractionState = .submitted
+        let names = await extract(body)
+        extractionState = .idle
+        guard let names, !Task.isCancelled, await verifiedLines() == body else { return [] }
+        var seen = Set<String>()
+        return Array(
+            names.filter { name in
+                AstraWordReviewExchange.validSpelling(name) && seen.insert(name).inserted
+                    && body.contains { $0.range(of: name, options: .literal) != nil }
+            }.prefix(20))
     }
 
     func lines() -> [String] {

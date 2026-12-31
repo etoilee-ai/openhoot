@@ -128,7 +128,7 @@ package final class ProofreadingDictionary {
         var hasManual = false
     }
 
-    /// Both reviewers judge relevance across the entire dictionary. Aliases stay local.
+    /// Astra judges relevance across the entire dictionary. Aliases stay local.
     var enabledSpellings: [String] {
         guard loadError == nil else { return [] }
         return entries.compactMap { entry in
@@ -142,7 +142,7 @@ package final class ProofreadingDictionary {
         saved.filter { AstraDictationReview.matchesWholeSpan($0, in: draft, requireUnique: false) }
     }
 
-    /// Both reviewers use the same spelling list. Only additional names from the screen have a limit.
+    /// Only additional names from the screen have a limit.
     static func concurrentMatches(draft: String, saved: [String], nearby: [String]) -> Matches {
         var seen = Set(saved)
         let additional = Array(nearby.filter { seen.insert($0).inserted }.prefix(20))

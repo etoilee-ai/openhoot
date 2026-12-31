@@ -199,7 +199,14 @@ final class DictationKeyboardDraft {
         self.allowed = allowed
         var result = editor
         result.reviewOwnDraft = { [self] in active }
-        if let preferred { result.highlightBounds = preferred.highlightBounds }
+        if let preferred {
+            result.highlightBounds = preferred.highlightBounds
+            // Never select or copy a delivered draft just to learn a spelling.
+            result.confirmsDraft = { [self] expected in
+                guard active, matches(expected) else { return false }
+                return await preferred.confirmsDraft(expected) && active
+            }
+        }
         return result
     }
 

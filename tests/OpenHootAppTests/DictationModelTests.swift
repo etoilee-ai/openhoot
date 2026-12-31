@@ -28,7 +28,7 @@ struct DictationModelTests {
         #expect(!AppPreferences.mayReviewWithLuna(in: defaults))
     }
 
-    @Test func withoutLunaOnlyFlaggedFinalDraftsRequestAnEditor() {
+    @Test func withoutAStagedDraftOnlyValidFlaggedPacketsRequestAnEditor() {
         let model = DictationModel()
         model.begin()
         model.finishing()
@@ -68,13 +68,13 @@ struct DictationModelTests {
         #expect(model.takeTextForInsertion(final) == nil)
     }
 
-    @Test func completeNonprivateDraftsCanUseLunaAtAnyRisk() {
+    @Test func completeNonprivateDraftsReachAstraAtAnyRisk() {
         let model = DictationModel()
         model.begin()
         model.finishing()
         var final = DictationTranscript(text: "启动 OpenHud。", ended: true, id: model.id)
         func eligible() -> Bool {
-            model.canReview(final, enabled: true, sensitive: false, hasLunaDraft: true)
+            model.canReview(final, enabled: true, sensitive: false, hasReviewDraft: true)
         }
         #expect(!eligible())
         for threshold in [0.0, -1, .nan, 1.5] {
@@ -84,8 +84,8 @@ struct DictationModelTests {
         final.reviewRisk = .init(score: 0.02, suspects: [])
         #expect(eligible())
         #expect(!model.canReview(final, enabled: true, sensitive: false))
-        #expect(!model.canReview(final, enabled: true, sensitive: true, hasLunaDraft: true))
-        #expect(!model.canReview(final, enabled: false, sensitive: false, hasLunaDraft: true))
+        #expect(!model.canReview(final, enabled: true, sensitive: true, hasReviewDraft: true))
+        #expect(!model.canReview(final, enabled: false, sensitive: false, hasReviewDraft: true))
         final.ended = false
         #expect(!eligible())
         final.ended = true
@@ -179,7 +179,7 @@ struct DictationModelTests {
         }
     }
 
-    @Test(arguments: [DictationReviewStatus.astraUnchanged, .lunaReleased, .filtered, .astraInvalid])
+    @Test(arguments: [DictationReviewStatus.astraUnchanged, .filtered, .astraInvalid])
     func reviewWithoutSuggestionsClosesImmediatelyAndSilently(_ result: DictationReviewStatus) throws {
         var spoken: [String] = []
         let model = DictationModel(announce: { spoken.append($0) })
@@ -210,7 +210,7 @@ struct DictationModelTests {
             model.reviewStatus(status, id: id)
             #expect(!model.visible)
             for late: DictationReviewStatus in [
-                .checking, .applied, .undone, .astraUnchanged, .astraTimedOut, .lunaReleased,
+                .checking, .applied, .undone, .astraUnchanged, .astraTimedOut,
             ] {
                 model.reviewStatus(late, id: id)
                 #expect(!model.visible)
@@ -218,12 +218,12 @@ struct DictationModelTests {
         }
     }
 
-    @Test func parallelDeadlineClosesTheCheckSilently() throws {
+    @Test func ordinaryTimeoutClosesTheCheckSilently() throws {
         var spoken: [String] = []
         let model = DictationModel(announce: { spoken.append($0) })
         let id = try insertedDraft(model)
         model.reviewStatus(.checking, id: id)
-        model.reviewStatus(.astraTimedOut, id: id, parallel: true)
+        model.reviewStatus(.astraTimedOut, id: id, ordinary: true)
         #expect(model.phase == .hidden && !model.visible)
         #expect(spoken == [L10n.text("校对中", "Checking")])
     }
@@ -237,7 +237,7 @@ struct DictationModelTests {
             let id = try insertedDraft(model)
             model.reviewStatus(.checking, id: id)
             model.reviewStatus(status, id: id)
-            model.reviewStatus(.lunaReleased, id: id)
+            model.reviewStatus(.astraUnchanged, id: id)
             #expect(model.phase == .reviewFailed && model.spoken == model.caption?.text)
         }
         let old = try insertedDraft(model)
@@ -245,7 +245,7 @@ struct DictationModelTests {
         let current = try insertedDraft(model)
         model.reviewStatus(.newRecording, id: old)
         model.reviewStatus(.astraUnchanged, id: old)
-        model.reviewStatus(.lunaReleased, id: old)
+        model.reviewStatus(.astraUnchanged, id: old)
         #expect(model.phase == .verifyingReview)
         model.show(.pasteUnconfirmed)
         model.reviewStatus(.checking, id: current)
@@ -428,7 +428,7 @@ struct DictationModelTests {
         model.reviewStatus(.checking, id: id)
         expectChecking()
         #expect(announcements == [L10n.text("校对中", "Checking")])
-        model.reviewStatus(.lunaReleased, id: id)
+        model.reviewStatus(.astraUnchanged, id: id)
         #expect(!model.visible)
         model.begin()
         model.finishing()

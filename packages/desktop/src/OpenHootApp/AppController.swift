@@ -383,11 +383,7 @@ final class AppController: NSObject, NSApplicationDelegate {
                 if self.astraCaptureID != nil, !AppPreferences.proofreadingEnabled() {
                     self.cancelAstraReview()
                 } else if self.astraCaptureID != nil, !AppPreferences.mayReviewWithLuna() {
-                    if self.astraReview.usingParallelReview {
-                        self.cancelAstraReview()
-                    } else {
-                        self.astraReview.cancelLuna()
-                    }
+                    self.astraReview.clearContext()
                 }
                 self.refreshReviewResidents()
                 guard self.menuLanguage != AppPreferences.language() else { return }
@@ -571,7 +567,7 @@ final class AppController: NSObject, NSApplicationDelegate {
 
     func refreshReviewResidents() {
         guard let previous = reviewResidentsEnabled else { return }
-        let enabled = model.codexConnected && AppPreferences.mayReviewWithLuna()
+        let enabled = model.codexConnected && AppPreferences.proofreadingEnabled()
         guard previous != enabled else { return }
         reviewResidentsEnabled = enabled
         WordReviewResidents.configure(enabled: enabled)

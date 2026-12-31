@@ -577,13 +577,7 @@ struct TemporaryDictionaryTests {
                             await context.extraction?.value
                         }
                         return .init(edits: [])
-                    }, cancel: {},
-                    luna: .init(
-                        request: { _, _, lines, terms in
-                            #expect(lines == (pendingAtPaste ? names : []))
-                            #expect(terms == reviewHints)
-                            return .init(review: true, terms: [])
-                        }, cancel: {}, enabled: { true }))
+                    }, cancel: {})
             })
         review.begin(id: "a", deferPreparation: false, makeContext: { context })
         await context.work?.value
@@ -634,44 +628,53 @@ struct TemporaryDictionaryTests {
         #expect(state.calls.count == 1)
     }
 
-    @Test(arguments: [false, true])
-    func earlySpellingsCanGuideCorrectionsWithoutBeingLearned(_ refer: Bool) async {
-        let terms = ["Mera", "Android", "节日设计模板"]
-        let text = "Mera 更新了 Android 的节日设计模板。"
-        let original = refer ? "米拉更新了 Android 的节日涉及模板。" : text
+    private func extracted(_ terms: [String], from lines: [String]) async -> TemporaryDictionary {
         let context = TemporaryDictionary(
-            enabled: { true }, extract: { _ in terms },
-            read: { .init(lines: terms, frontmost: { true }, isCurrent: { true }) })
+            enabled: { true },
+            extract: { input in
+                #expect(input == lines)
+                return terms
+            },
+            read: { .init(lines: lines, frontmost: { true }, isCurrent: { true }) })
         await context.work?.value
         context.recordingStarted()
         await context.extraction?.value
         context.seal()
         await context.verification?.value
+        return context
+    }
+
+    @Test(arguments: [false, true])
+    func earlySpellingsGuideAudioButOnlyClassifiedNamesAreLearned(_ corrected: Bool) async {
+        let terms = ["Mera", "Android", "节日设计模板"]
+        let text = "Mera 更新了 Android 的节日设计模板。"
+        let original = corrected ? "米拉更新了 Android 的节日涉及模板。" : text
+        let context = await extracted(terms, from: terms)
         let dictionary = ProofreadingDictionary()
-        let learning = DictionaryLearning { _, _, _ in
-            Issue.record("The screen already supplied every correction, including the generic label.")
-            return nil
+        var classified = 0
+        let learning = DictionaryLearning { final, hints, corrections in
+            classified += 1
+            #expect(final == text && hints == terms)
+            #expect(corrections == (corrected ? ["Mera", "节日设计模板"] : []))
+            return ["Mera"]
         }
         let session = AstraDictationReview.Session(
             request: { _, _, hints in
                 #expect(hints.spellings == terms)
+                guard corrected else { return .init(edits: []) }
                 return .init(edits: [
                     .init(original: "米拉", replacement: "Mera"),
                     .init(original: "节日涉及模板", replacement: "节日设计模板"),
                 ])
-            }, cancel: {},
-            luna: .init(
-                request: { _, _, lines, spellings in
-                    #expect(lines.isEmpty && spellings == terms)
-                    return .init(review: refer, terms: terms, privateNames: ["Mera"])
-                }, cancel: {}, enabled: { true }))
+            }, cancel: {})
         let result = await AstraDictationReview.review(
             audio: Data([0, 0]), text: original, raw: original, temporary: context, dictionary: dictionary,
-            learning: learning, session: session, allowAudioFallback: false, enabled: { true })
-        #expect(result.releasedByLuna == !refer)
-        #expect(result.edits.count == (refer ? 2 : 0))
+            learning: learning, session: session, enabled: { true })
+        #expect(result.edits.count == (corrected ? 2 : 0))
+        #expect(classified == 0 && dictionary.entries.isEmpty)
         learning.keep(text, in: dictionary)
         await learning.work?.value
+        #expect(classified == 1)
         #expect(dictionary.entries.map(\.term) == ["Mera"])
     }
 
@@ -681,29 +684,24 @@ struct TemporaryDictionaryTests {
         #expect(AstraDictationReview.validated(reply, in: "X 7 点加一个按钮。").edits.isEmpty)
     }
 
-    @Test func plainBodyCanBeClearedEvenIfAudioSuggestsAChange() async {
+    @Test func aPlainBodyCannotSuppressTheAudioCorrection() async {
         let dictionary = ProofreadingDictionary()
-        let body = ["明天见。"]
+        let context = await extracted([], from: ["明天见。"])
         var turns = 0
         let session = AstraDictationReview.Session(
             request: { _, draft, hints in
+                turns += 1
                 #expect(draft == "好的。" && hints.spellings.isEmpty)
                 return .init(edits: [.init(original: "好的", replacement: "好吧")])
-            }, cancel: {},
-            luna: .init(
-                request: { raw, draft, lines, spellings in
-                    #expect(raw == "嗯，好的。" && draft == "好的。")
-                    #expect(lines == body && spellings.isEmpty)
-                    turns += 1
-                    return .init(review: false, terms: [])
-                }, cancel: {}, enabled: { true }))
+            }, cancel: {})
         let result = await AstraDictationReview.review(
-            audio: Data([0, 0]), text: "好的。", raw: "嗯，好的。", context: body,
-            dictionary: dictionary, session: session, allowAudioFallback: false, enabled: { true })
-        #expect(turns == 1 && result.releasedByLuna && result.edits.isEmpty && dictionary.entries.isEmpty)
+            audio: Data([0, 0]), text: "好的。", raw: "嗯，好的。", temporary: context,
+            dictionary: dictionary, session: session, enabled: { true })
+        #expect(turns == 1 && result.edits.map(\.replacement) == ["好吧"])
+        #expect(dictionary.entries.isEmpty)
     }
 
-    @Test func timestampsAndMentionsReachOnlyLunaAndOnlyEligibleNamesAreLearned() async throws {
+    @Test func onlyEligibleNamesKeptInTheEditorReachClassification() async throws {
         let dictionary = ProofreadingDictionary()
         try dictionary.save(.init(term: "KiteDeck", enabled: false))
         let removed = ProofreadingDictionary.Entry(term: "CloudPier", enabled: true)
@@ -711,31 +709,24 @@ struct TemporaryDictionaryTests {
         try dictionary.remove(removed.id)
         let body = ["linwei 16:23", "Mera Dev 研发群请联系 @Helper，另有 KiteDeck 和 CloudPier。"]
         let names = ["linwei", "Mera Dev"]
+        let context = await extracted(names + ["Helper", "KiteDeck", "CloudPier"], from: body)
         let draft = "请跟林伟说一下，Mera 的第一位开发群，KiteDeck 和 CloudPier。"
-        let learning = DictionaryLearning { _, _, _ in
-            Issue.record("Both adopted corrections came from collected names.")
-            return nil
+        let learning = DictionaryLearning { _, hints, corrections in
+            #expect(hints == names && corrections == names)
+            return names + ["Helper"]
         }
         let session = AstraDictationReview.Session(
             request: { _, text, hints in
-                #expect(text == draft && hints.spellings.isEmpty)
+                #expect(text == draft && hints.spellings == names + ["Helper"])
                 #expect(hints.dictionaryMatches.isEmpty)
-                return .init(edits: [])
-            }, cancel: {},
-            luna: .init(
-                request: { _, _, context, spellings in
-                    #expect(context == body && spellings.isEmpty)
-                    let candidates = names + ["KiteDeck", "CloudPier"]
-                    return .init(
-                        review: true, terms: candidates,
-                        edits: [
-                            .init(original: "林伟", replacement: names[0]),
-                            .init(original: "Mera 的第一位", replacement: names[1]),
-                        ], privateNames: candidates)
-                }, cancel: {}, enabled: { true }))
+                return .init(edits: [
+                    .init(original: "林伟", replacement: names[0]),
+                    .init(original: "Mera 的第一位", replacement: names[1]),
+                ])
+            }, cancel: {})
         let result = await AstraDictationReview.review(
-            audio: Data([0, 0]), text: draft, raw: draft, context: body, dictionary: dictionary,
-            learning: learning, session: session, allowAudioFallback: false, enabled: { true })
+            audio: Data([0, 0]), text: draft, raw: draft, temporary: context, dictionary: dictionary,
+            learning: learning, session: session, enabled: { true })
         #expect(result.edits.map(\.replacement) == names)
         #expect(dictionary.entries.map(\.term) == ["KiteDeck"])
         learning.keep("请跟 linwei 说一下，Mera Dev 开发群，KiteDeck 和 CloudPier。", in: dictionary)
@@ -752,19 +743,9 @@ struct TemporaryDictionaryTests {
             "使用邮箱验证码登录时，填满六位就会自动验证。 #277", "联络人", "今天的进展",
         ]
         let draft = "看一下《Flow Mira Bridge》这三个项目的进展。"
-        let context = TemporaryDictionary(
-            enabled: { true },
-            extract: { lines in
-                #expect(lines == input)
-                return names
-            }, read: { .init(lines: input, frontmost: { true }, isCurrent: { true }) })
-        await context.work?.value
-        context.recordingStarted()
-        await context.extraction?.value
-        context.seal()
-        await context.verification?.value
+        let context = await extracted(names, from: input)
         let learning = DictionaryLearning { _, hints, corrections in
-            #expect(hints.isEmpty && corrections == [names.joined(separator: "、")])
+            #expect(hints == names && corrections == [names.joined(separator: "、")])
             return names
         }
         let session = AstraDictationReview.Session(
@@ -773,16 +754,10 @@ struct TemporaryDictionaryTests {
                 #expect(hints.dictionaryMatches.isEmpty)
                 return .init(
                     edits: [.init(original: "《Flow Mira Bridge》", replacement: names.joined(separator: "、"))])
-            }, cancel: {},
-            luna: .init(
-                request: { raw, text, body, spellings in
-                    #expect(raw == text && text == draft && spellings == names)
-                    #expect(body.isEmpty)
-                    return .init(review: true, terms: names, privateNames: names)
-                }, cancel: {}, enabled: { true }))
+            }, cancel: {})
         let result = await AstraDictationReview.review(
             audio: Data([0, 0]), text: draft, raw: draft, temporary: context, dictionary: dictionary,
-            learning: learning, session: session, allowAudioFallback: false, enabled: { true })
+            learning: learning, session: session, enabled: { true })
         #expect(result.edits.map(\.replacement) == ["Flowww、Mera、Bridge"])
         #expect(dictionary.entries.isEmpty)
         learning.keep("看一下Flowww、Mera、Bridge这三个项目的进展。", in: dictionary)
@@ -790,40 +765,26 @@ struct TemporaryDictionaryTests {
         #expect(dictionary.entries.map(\.term) == names)
     }
 
-    @Test func reviewersCanCorrectSeparateChineseNamesEvenWhenBothDraftsAgree() async {
+    @Test func audioCanCorrectTwoChineseNamesEvenWhenBothDraftsAgree() async {
         let names = ["宋青岚", "沈知远"]
         let text = "明天请宋清蓝和沈志远确认。"
-        let capture = TemporaryDictionary(
-            enabled: { true },
-            read: {
-                .init(lines: ["宋青岚", "请沈知远明天确认。"], frontmost: { true }, isCurrent: { true })
-            })
-        await capture.work?.value
-        capture.seal()
-        await capture.verification?.value
+        let capture = await extracted(names, from: ["宋青岚", "请沈知远明天确认。"])
         let dictionary = ProofreadingDictionary()
-        let learning = DictionaryLearning { _, _, _ in
-            Issue.record("Both names already have screen evidence.")
-            return nil
+        let learning = DictionaryLearning { _, hints, corrections in
+            #expect(hints == names && corrections == names)
+            return names
         }
-        #expect(capture.lines() == ["宋青岚", "请沈知远明天确认。"])
         let session = AstraDictationReview.Session(
             request: { _, _, hints in
-                #expect(hints.spellings.isEmpty)
-                return .init(edits: [.init(original: "沈志远", replacement: names[1])])
-            }, cancel: {},
-            luna: .init(
-                request: { first, final, lines, spellings in
-                    #expect(first == final && spellings.isEmpty)
-                    #expect(lines == ["宋青岚", "请沈知远明天确认。"])
-                    return .init(
-                        review: true, terms: names, edits: [.init(original: "宋清蓝", replacement: names[0])],
-                        privateNames: names)
-                }, cancel: {}, enabled: { true }))
+                #expect(hints.spellings == names)
+                return .init(edits: [
+                    .init(original: "宋清蓝", replacement: names[0]),
+                    .init(original: "沈志远", replacement: names[1]),
+                ])
+            }, cancel: {})
         let result = await AstraDictationReview.review(
-            audio: Data([0, 0]), text: text, raw: text, context: capture.lines(),
-            dictionary: dictionary, learning: learning, session: session, allowAudioFallback: false, enabled: { true })
-        #expect(!result.releasedByLuna)
+            audio: Data([0, 0]), text: text, raw: text, temporary: capture,
+            dictionary: dictionary, learning: learning, session: session, enabled: { true })
         #expect(result.edits.map(\.replacement) == names)
         #expect(dictionary.entries.isEmpty)
         learning.keep("明天请宋青岚和沈知远确认。", in: dictionary)
@@ -831,50 +792,33 @@ struct TemporaryDictionaryTests {
         #expect(dictionary.entries.map(\.term) == names)
     }
 
-    @Test(arguments: [true, false])
-    func jointCheckGetsAllEnabledTermsAndVerifiedBody(_ release: Bool) async throws {
+    @Test func audioGetsAllEnabledTermsAndExtractedSpellingsTogether() async throws {
         let dictionary = ProofreadingDictionary()
         try dictionary.save(.init(term: "Mashreq", alias: "Mass Rec", enabled: true))
         try dictionary.save(.init(term: "Unrelated", enabled: true))
         try dictionary.learn(["Orbit"])
-        let context = ["请 Zoë 联系我。", "这里还有其他内容。"]
-        var checks = 0
+        let context = await extracted(["Zoë"], from: ["请 Zoë 联系我。", "这里还有其他内容。"])
         let session = AstraDictationReview.Session(
             request: { _, text, hints in
                 #expect(text == "Mass Rec")
-                #expect(hints.spellings.sorted() == ["Mashreq", "Orbit", "Unrelated"])
+                #expect(hints.spellings.sorted() == ["Mashreq", "Orbit", "Unrelated", "Zoë"])
                 #expect(hints.dictionaryMatches.isEmpty)
                 return .init(edits: [.init(original: "Mass Rec", replacement: "Mashreq")])
-            }, cancel: {},
-            luna: .init(
-                request: { raw, draft, lines, spellings in
-                    #expect(raw == "Mass Rec" && draft == raw)
-                    #expect(lines == context && spellings.sorted() == ["Mashreq", "Orbit", "Unrelated"])
-                    checks += 1
-                    return .init(review: !release, terms: ["Mashreq", "Zoë", "Unverified"])
-                }, cancel: {}, enabled: { true }))
+            }, cancel: {})
         let result = await AstraDictationReview.review(
-            audio: Data([0, 0]), text: draft, raw: draft, context: context, dictionary: dictionary,
-            session: session, allowAudioFallback: true, enabled: { true })
-        #expect(checks == 1 && result.releasedByLuna == release)
-        #expect(result.edits.map(\.replacement) == (release ? [] : ["Mashreq"]))
+            audio: Data([0, 0]), text: draft, raw: draft, temporary: context, dictionary: dictionary,
+            session: session, enabled: { true })
+        #expect(result.edits.map(\.replacement) == ["Mashreq"])
     }
 
     @Test(arguments: ["active", "disabled", "deleted"])
-    func bothReviewersRecheckSavedAndExtractedNamesBeforeSubmission(_ change: String) async throws {
+    func audioRechecksSavedAndExtractedNamesBeforeSubmission(_ change: String) async throws {
         let dictionary = ProofreadingDictionary()
         try dictionary.save(.init(term: "KiteDeck", enabled: true))
         try dictionary.learn(["Luna"])
         let names = ["KiteDeck", "Luna"]
         let text = "在KiteDeck里检查Luna。"
-        let context = TemporaryDictionary(
-            enabled: { true }, extract: { _ in names },
-            read: { .init(lines: names, frontmost: { true }, isCurrent: { true }) })
-        await context.work?.value
-        context.recordingStarted()
-        await context.extraction?.value
-        context.seal()
-        await context.verification?.value
+        let context = await extracted(names, from: names)
         #expect(context.candidates == names)
         for var entry in dictionary.entries {
             if change == "deleted" {
@@ -885,29 +829,22 @@ struct TemporaryDictionaryTests {
             }
         }
         let expected = change == "active" ? names : []
-        var calls = [String]()
+        var calls = 0
         let session = AstraDictationReview.Session(
             request: { _, _, hints in
-                calls.append("audio")
+                calls += 1
                 #expect(hints.spellings.sorted() == expected)
                 #expect(hints.dictionaryMatches.sorted() == expected)
                 #expect(hints.nearby.isEmpty)
                 return .init(edits: [])
-            }, cancel: {},
-            luna: .init(
-                request: { _, _, lines, spellings in
-                    calls.append("text")
-                    #expect(lines.isEmpty && spellings.sorted() == expected)
-                    return .init(review: true, terms: expected)
-                }, cancel: {}, enabled: { true }))
+            }, cancel: {})
         let result = await AstraDictationReview.review(
             audio: Data([0, 0]), text: text, raw: text, temporary: context, dictionary: dictionary,
-            session: session, allowAudioFallback: false, enabled: { true })
-        #expect(result.failure == nil && calls.sorted() == ["audio", "text"])
+            session: session, enabled: { true })
+        #expect(result.failure == nil && calls == 1)
     }
 
-    @Test(arguments: ["refer", "clear", "deleted", "disabled", "unselected", "unavailable"])
-    func bothReviewersReceiveAnUnmatchedLearnedNameBeyondTheLocalLimit(_ scenario: String) async throws {
+    @Test func audioReceivesAnUnmatchedLearnedNameBeyondTheLocalLimit() async throws {
         let dictionary = ProofreadingDictionary()
         try dictionary.learn(["AeroDock"])
         let entry = try #require(dictionary.entries.first)
@@ -919,35 +856,14 @@ struct TemporaryDictionaryTests {
         var calls = 0
         let session = AstraDictationReview.Session(
             request: { _, _, hints in
+                calls += 1
                 #expect(hints.spellings == (1...24).reversed().map { "Name\($0)" } + [entry.term])
                 return .init(edits: [.init(original: "艾罗多克", replacement: "ArrowDoc")])
-            }, cancel: {},
-            luna: .init(
-                request: { _, _, lines, spellings in
-                    calls += 1
-                    #expect(lines.isEmpty)
-                    #expect(spellings == (1...24).reversed().map { "Name\($0)" } + [entry.term])
-                    do {
-                        if scenario == "deleted" { try dictionary.remove(entry.id) }
-                        if scenario == "disabled" {
-                            var changed = entry
-                            changed.enabled = false
-                            try dictionary.save(changed)
-                        }
-                    } catch {
-                        Issue.record(error)
-                    }
-                    if scenario == "unavailable" { return nil }
-                    if scenario == "unselected" { return .init(review: true, terms: []) }
-                    return .init(
-                        review: scenario != "clear", terms: [entry.term],
-                        edits: [.init(original: "艾罗多克", replacement: entry.term)])
-                }, cancel: {}, enabled: { true }))
+            }, cancel: {})
         let result = await AstraDictationReview.review(
             audio: Data([0, 0]), text: text, raw: text, dictionary: dictionary, session: session,
-            allowAudioFallback: true, enabled: { true })
+            enabled: { true })
         #expect(calls == 1)
-        let expected = scenario == "refer" || scenario == "clear" ? entry.term : "ArrowDoc"
-        #expect(result.edits.map(\.replacement) == [expected])
+        #expect(result.edits.map(\.replacement) == ["ArrowDoc"])
     }
 }

@@ -70,6 +70,57 @@ struct DictationCorrectionStripTests {
         view.subviews.compactMap { $0 as? T } + view.subviews.flatMap { descendants(type, in: $0) }
     }
 
+    @Test func wholeDraftOffersOneActionWithoutListingOrHighlightingTheParagraphs() throws {
+        let original = "Send it to five, sorry, six people."
+        let polished = "Send it to six people.\n\n" + String(repeating: "一个很长的段落。", count: 50)
+        let draft = try #require(DictationCorrections(original: original, polished: polished))
+        #expect(draft.isPolish)
+        #expect(draft.revised == polished)
+        #expect(draft.wordRanges(applied: false).isEmpty)
+        #expect(draft.wordRanges(applied: true).isEmpty)
+        #expect(DictationCorrections(original: original, polished: original) == nil)
+        #expect(DictationCorrections(original: original, polished: " \n") == nil)
+        for copy in [false, true] {
+            let strip = DictationCorrectionStrip(
+                .review(draft, copy: copy), maxWidth: 192, language: .english, tabEnabled: true
+            ) { _ in }
+            let label = try #require(descendants(NSTextField.self, in: strip).first)
+            let action = try #require(strip.buttons.first)
+            #expect(strip.accessibilityLabel() == "Revision")
+            #expect(strip.buttons.count == 1 && strip.scroll == nil)
+            #expect(strip.frame.width <= 192 && strip.bounds.contains(action.frame))
+            #expect(action.title == (copy ? "Copy revision" : "Replace"))
+            #expect(label.frame.maxX < action.frame.minX)
+            #expect(label.toolTip == polished)
+            #expect(label.stringValue.hasPrefix("Send it to six people."))
+            #expect(!label.stringValue.contains("\n"))
+        }
+    }
+
+    @Test func polishedWordsShowBeforeAndAfterWithOneFixedUndoEvenWithoutPasteReceipt() throws {
+        let batch = try #require(
+            DictationCorrections(
+                original: "嗯，发给 Ray Cast 和 OpenHud 的团队。", polished: "发给 Raycast 和 OpenHoot 的团队。")
+        ).forConfirmation()
+        for confirmed in [true, false] {
+            let strip = DictationCorrectionStrip(
+                .applied(batch, confirmed: confirmed), maxWidth: 192, language: .chinese
+            ) { _ in }
+            let labels = descendants(NSTextField.self, in: strip)
+            #expect(labels.map(\.stringValue) == ["Ray Cast → Raycast", "OpenHud → OpenHoot"])
+            for label in labels {
+                let text = label.attributedStringValue
+                #expect(text.attribute(.strikethroughStyle, at: 0, effectiveRange: nil) != nil)
+                #expect(text.attribute(.strikethroughStyle, at: text.length - 1, effectiveRange: nil) == nil)
+            }
+            #expect(strip.accessibilityLabel() == (confirmed ? "已替换" : "撤销修改"))
+            let viewport = try #require(strip.scroll)
+            #expect(strip.buttons.map(\.title) == ["撤销"])
+            let undo = try #require(strip.buttons.first)
+            #expect(viewport.frame.maxX <= undo.frame.minX && strip.bounds.contains(undo.frame))
+        }
+    }
+
     @Test func previewAndConfirmationShowOnlyIncludedPairsAndOneUndo() throws {
         var edits = try batch()
         edits.exclude(1)

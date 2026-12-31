@@ -57,26 +57,17 @@ extension DictationEditor {
             replacement = String(b)
             originalEnd = old.upperBound
             revisedEnd = new.upperBound
-            if let breaks = Self.lineBreaks(in: b), !breaks.isEmpty {
-                canPaste = Self.lineBreaks(in: a) == breaks
-            } else {
-                canPaste = false
-            }
+            // A polished message can add or move paragraph breaks. Only the verified
+            // paste path may carry them. Never simulate Return in a chat editor.
+            canPaste = b.contains(where: \.isNewline) && Self.pasteable(b) && Self.pasteable(a)
         }
 
-        /// A batch may enclose paragraph breaks, but the individual corrections
-        /// must not introduce, remove or change those breaks.
-        private static func lineBreaks(in text: Substring) -> [Character]? {
-            var breaks: [Character] = []
-            for char in text {
-                if char == "\n" || char == "\r\n" {
-                    breaks.append(char)
-                } else if char.isNewline || char.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
-                {
-                    return nil
-                }
+        private static func pasteable(_ text: Substring) -> Bool {
+            text.allSatisfy { char in
+                char == "\n" || char == "\r\n"
+                    || (!char.isNewline
+                        && !char.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains))
             }
-            return breaks
         }
 
         /// Keep all approved changes in one text event, including any intervening words.

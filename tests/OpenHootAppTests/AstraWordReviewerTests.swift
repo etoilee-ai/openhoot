@@ -240,6 +240,39 @@ struct AstraWordReviewerTests {
         #expect(wav.dropFirst(44) == recording)
     }
 
+    @Test func oneReviewCanReturnAnOrganizedMessageInsteadOfWordPairs() throws {
+        let cli = Replies()
+        let draft = "我说两点啊第一周三不对周四上线第二请核对这个项目名好吗"
+        let revised = "1. 周四上线。\n2. 请核对一下项目名，好吗？"
+        let reply = #"{"polishedText":"1. 周四上线。\n2. 请核对一下项目名，好吗？"}"#
+        cli.messages += [
+            cli.notification("item/completed", ["item": ["type": "agentMessage", "text": reply]]),
+            cli.notification("turn/completed", ["turn": ["id": "one", "status": "completed"]]),
+        ]
+        var exchange = cli.exchange
+        let result = try exchange.review(pcm: pcm, transcript: draft)
+        #expect(result == Review(polishedText: revised))
+        #expect(result.edits.isEmpty)
+        #expect(cli.sent.filter { $0["method"] as? String == "turn/start" }.count == 1)
+    }
+
+    @Test func wholeRevisionsDoNotAcceptPartialOrMixedReplies() throws {
+        for payload in [
+            #"{"polishedText":" "}"#, #"{"polishedText":false}"#, #"{"polishedText":"a\tb"}"#,
+            #"{"polishedText":"answer","edits":[]}"#, #"{"polishedText":"x","other":"y"}"#, "plain response",
+        ] {
+            #expect(throws: Review.Failure.invalid) { try AstraWordReviewExchange.parse(payload, transcript: raw) }
+        }
+        let same = try AstraWordReviewExchange.parse(#"{"polishedText":"Okay."}"#, transcript: "Okay.")
+        #expect(same == Review(polishedText: "Okay."))
+        #expect(AstraDictationReview.validated(same, in: "Okay.") == Review(edits: []))
+        #expect(AstraDictationReview.validated(same, in: "OK.") == same)
+        let paragraphs = String(repeating: "这次请大家重新核对一次。\n", count: 600) + "完成。"
+        let data = try JSONEncoder().encode(["polishedText": paragraphs])
+        let full = try AstraWordReviewExchange.parse(String(decoding: data, as: UTF8.self), transcript: raw)
+        #expect(full.polishedText == paragraphs)
+    }
+
     @Test func aMergedTitleCanBeCorrectedAsOneExactSpan() throws {
         let cli = Replies()
         let draft = "看一下《Flow Mira Bridge》这三个项目的进展。"
@@ -282,15 +315,19 @@ struct AstraWordReviewerTests {
         #expect(thread["allowProviderModelFallback"] as? Bool == false)
         #expect(thread["model"] as? String == "gpt-6.3-astra")
         let instructions = try #require(thread["baseInstructions"] as? String)
-        #expect(instructions.contains("inserted draft"))
+        #expect(instructions.contains("ASR draft"))
         #expect(instructions.contains("Correct every clear word error"))
         #expect(instructions.contains("Never restore removed fillers"))
         #expect(instructions.contains("missing negation"))
-        #expect(instructions.contains("unique exact draft substring"))
+        #expect(instructions.contains("even for a single word change"))
+        #expect(instructions.contains("return the original draft in polishedText"))
+        #expect(!instructions.contains(#""edits""#) && !instructions.contains(#""review""#))
         #expect(!instructions.contains("up to"))
         #expect(instructions.contains("proper names"))
         #expect(!instructions.contains("privateNames") && !instructions.contains("personal dictionary"))
-        #expect(instructions.contains("No polishing"))
+        #expect(instructions.contains("polishedText") && instructions.contains("self-corrections"))
+        #expect(instructions.contains("Never answer a question"))
+        #expect(instructions.contains("one numbered line per point"))
         for key in ["dynamicTools", "selectedCapabilityRoots", "environments"] {
             #expect((thread[key] as? [Any])?.isEmpty == true)
         }
@@ -481,13 +518,13 @@ struct AstraWordReviewerTests {
         #expect(await reviewer.review(pcm: pcm, transcript: " ").failure == .invalid)
     }
 
-    @Test func onlySerialAudioHasAResponseDeadline() {
+    @Test func onlyDeferredAudioHasAResponseDeadline() {
         let short = 3 * 32_000
         let long = 180 * 32_000
-        #expect(AstraWordReviewerProcess.responseTimeout(pcmBytes: short, parallel: false) == 20)
-        #expect(AstraWordReviewerProcess.responseTimeout(pcmBytes: long, parallel: false) == 72)
-        #expect(AstraWordReviewerProcess.responseTimeout(pcmBytes: short, parallel: true) == nil)
-        #expect(AstraWordReviewerProcess.responseTimeout(pcmBytes: long, parallel: true) == nil)
+        #expect(AstraWordReviewerProcess.responseTimeout(pcmBytes: short, ordinary: false) == 20)
+        #expect(AstraWordReviewerProcess.responseTimeout(pcmBytes: long, ordinary: false) == 72)
+        #expect(AstraWordReviewerProcess.responseTimeout(pcmBytes: short, ordinary: true) == nil)
+        #expect(AstraWordReviewerProcess.responseTimeout(pcmBytes: long, ordinary: true) == nil)
     }
 
     private final class Replies {
@@ -739,6 +776,7 @@ struct LunaWordReviewerTests {
         try exchange.prepare()
         let thread = try #require(cli.sent.last?["params"] as? Frame)
         let prompt = try #require(thread["baseInstructions"] as? String)
+        #expect(prompt.contains("整理全文") && prompt.contains("前后改口"))
         #expect(thread["input"] == nil && !prompt.contains("BlueDock"))
         #expect(prompt.contains("edits") && prompt.contains("review") && prompt.contains("candidates"))
         #expect(prompt.contains(AstraWordReviewExchange.personalNamePolicy))
@@ -1211,13 +1249,13 @@ struct LunaWordReviewerTests {
         }
     }
 
-    @Test @MainActor func cancellationAndMissingInputNeverReleaseOrLaunch() async {
+    @Test @MainActor func cancellationAndMissingContextNeverStartExtraction() async {
         let marks = Mutex<[String]>([])
-        let reviewer = LunaWordReviewer { name in marks.withLock { $0.append(name) } }
-        #expect(await reviewer.decide(raw: " ", draft: draft) == nil)
+        let reviewer = LunaContextReviewer { name in marks.withLock { $0.append(name) } }
+        #expect(await reviewer.extract(lines: []) == nil)
         reviewer.cancel()
         reviewer.prepare()
-        #expect(await reviewer.decide(raw: raw, draft: draft) == nil)
+        #expect(await reviewer.extract(lines: ["Text"]) == nil)
         #expect(marks.withLock { $0 }.isEmpty)
     }
 
@@ -1252,8 +1290,10 @@ struct LunaWordReviewerTests {
             var exchange = cli.exchange()
             #expect(throws: Failure.invalid) { try exchange.decide(raw: raw, draft: draft, context: lines) }
             #expect(cli.sent.isEmpty)
-            let reviewer = LunaWordReviewer { name in marks.withLock { $0.append(name) } }
-            #expect(await reviewer.decide(raw: raw, draft: draft, context: lines) == nil)
+            if !draft.trimmingCharacters(in: .whitespaces).isEmpty {
+                let reviewer = LunaContextReviewer { name in marks.withLock { $0.append(name) } }
+                #expect(await reviewer.extract(lines: lines) == nil)
+            }
         }
         #expect(marks.withLock { $0 }.isEmpty)
     }
