@@ -293,7 +293,7 @@ final class DictionaryViewTests: XCTestCase {
             speechModels: TranscriptionModels(
                 library: SpeechModelLibrary(home: home, hubCache: home.appending(path: "cache"))),
             intentModels: IntentModels(home: home), agents: InstalledAgents(home: home, application: { _ in nil }),
-            meter: LevelMeter(), toggleCapture: {}, openDebug: {}, onboarding: OnboardingFlow(),
+            meter: LevelMeter(), stopCapture: {}, openDebug: {}, onboarding: OnboardingFlow(),
             permissions: SystemPermissions(
                 openURL: { _ in false }, screenRecordingInNewLaunch: { nil }, requestMicrophone: { false },
                 readStatuses: { [:] }),

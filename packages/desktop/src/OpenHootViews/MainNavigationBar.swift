@@ -3,10 +3,8 @@ import OpenHootInterface
 import OpenHootPresentation
 import SwiftUI
 
-/// The top of the main window: the owl, the pages in the middle, and the interface language beside
-/// Start or Stop on the right.
-/// It stays in place on every page.
-struct MainNavigationBar<Capture: View>: View {
+/// The pages stay centered while a recording adds Stop beside the language menu.
+struct MainNavigationBar: View {
     let model: ActivityOverlayModel
     let state: MainWindowState
     let updates: AppUpdates?
@@ -14,7 +12,7 @@ struct MainNavigationBar<Capture: View>: View {
     let narrow: Bool
     /// The update card under the bar is open.
     @Binding var updateOpen: Bool
-    @ViewBuilder let capture: () -> Capture
+    let stopCapture: () -> Void
 
     static var height: CGFloat { 76 }
     static var controlHeight: CGFloat { 34 }
@@ -55,12 +53,27 @@ struct MainNavigationBar<Capture: View>: View {
                         updateOpen ? L10n.text("已展开", "Expanded") : L10n.text("已折叠", "Collapsed"))
                 }
                 NavigationLanguageMenu(short: narrow)
-                capture().fixedSize()
+                if model.captureControl != .start { stopButton.fixedSize() }
             }
             .frame(minWidth: 0, maxWidth: .infinity, alignment: .trailing)
         }
         .frame(height: Self.controlHeight)
         .padding(.top, Self.height - Self.controlHeight - 8).padding(.bottom, 8)
+    }
+
+    private var stopButton: some View {
+        let unavailable = !model.connected || model.captureControl == .stopping
+        let shortcut = model.captureShortcut?.text
+        return Button(action: stopCapture) {
+            HStack(spacing: 8) {
+                RoundedRectangle(cornerRadius: 3).fill(MainTheme.stop).frame(width: 9, height: 9)
+                Text(L10n.text("停止", "Stop"))
+            }
+        }
+        .buttonStyle(CapturePillStyle()).focusEffectDisabled().disabled(unavailable)
+        .opacity(unavailable ? 0.5 : 1)
+        .help(shortcut ?? "")
+        .accessibilityHint(shortcut.map { L10n.text("快捷键：\($0)", "Shortcut: \($0)") } ?? "")
     }
 }
 

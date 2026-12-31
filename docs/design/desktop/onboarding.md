@@ -29,7 +29,7 @@ The app verifies and activates speech before starting optional polish. A failed 
 
 ## Home
 
-[Finish setting up](../../../packages/desktop/src/OpenHootViews/HomeSetupCard.swift) lists two items in order: the speech model and the permissions. The model row offers direct download, activation or retry alongside the picker. If a permission is revoked after setup, Home offers to restore access or reopen the app. Missing screen recording access keeps Voice Assistant setup incomplete until the grant takes effect. Microphone-only dictation remains available. The AI subscription is optional. Until one is connected, the Voice Assistant card offers **Connect**, **Sign in** or **Retry** in place of its shortcut, Home hides **Start**, and the line beside the title says how to dictate. The button opens the selection or sign-in dialog, and pressing the shortcut says what to connect. A missing subscription, optional polish and usage sharing never count as missing. Dictation does not require an agent. The Voice Assistant shortcut also checks the selected task model and both agent roles.
+[Finish setting up](../../../packages/desktop/src/OpenHootViews/HomeSetupCard.swift) lists two items in order: the speech model and the permissions. The model row offers direct download, activation or retry alongside the picker. If a permission is revoked after setup, Home offers to restore access or reopen the app. Missing screen recording access keeps Voice Assistant setup incomplete until the grant takes effect. Microphone-only dictation remains available. The AI subscription is optional. Until one is connected, the Voice Assistant card offers **Connect**, **Sign in** or **Retry** in place of its shortcut. The line beside the title says how to dictate. The button opens the selection or sign-in dialog, and pressing the shortcut says what to connect. A missing subscription, optional polish and usage sharing never count as missing. Dictation does not require an agent. The Voice Assistant shortcut also checks the selected task model and both agent roles.
 
 ![Home without an AI subscription. Dictation shows its shortcut and Voice Assistant offers Connect.](../../images/home-without-subscription.png)
 
@@ -39,9 +39,11 @@ When the last outstanding item becomes ready, **Got it** dismisses **All set**. 
 
 Signing back in from Home preserves separate agents for intent detection and execution. Choosing a subscription explicitly sets both roles.
 
-If the helper is already recording when setup ends, Home shows the latest capture state. **Stop** ends that recording without opening another microphone. Only the connection that started the recording can supply its audio.
+Start Voice Assistant with the shortcut or the island’s context menu. During a recording, choose **Stop** in the navigation bar to end it. If the helper is already recording when setup ends, Home shows the latest capture state. **Stop** ends that recording without opening another microphone. Only the connection that started the recording can supply its audio.
 
-After **Stop**, Home says **Thinking** until the result arrives, with a light passing over the word. The recording's length moves out of the title and reads **Recorded 0:45**. Before any words arrive, the sphere spreads back into the field and the same light crosses it. Beside a transcript, the small sphere fades out. With Reduce Motion nothing moves. Home, the menu and the shortcut can start another Voice Assistant request meanwhile. A pending dictation still waits for its text. Each new recording has its own **Stop** action.
+While Voice Assistant processes a request, Home shows **Thinking** and **Stop** disappears. You can start another request with the shortcut or menu. While dictation finishes, Home shows **Finishing** and **Stop** stays visible but disabled. Wait for the text before starting another recording.
+
+The recording's length moves out of the title and reads **Recorded 0:45**. A light passes over the status. Before any words arrive, the sphere spreads back into the field and the same light crosses it. Beside a transcript, the small sphere fades out. With Reduce Motion nothing moves.
 
 ## Review the screens
 
