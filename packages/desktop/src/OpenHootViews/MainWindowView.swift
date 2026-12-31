@@ -321,18 +321,17 @@ package struct MainWindowView: View {
         }
     }
 
-    /// Under the large title: the microphone while capturing, what stops a capture from starting, or
-    /// the rest of the numbers.
+    /// The shortcut card shows registration errors. Keep existing usage in the headline.
     @ViewBuilder private var headlineNote: some View {
         let tasks = OpenHootHistory.entries(model.allTasks).count
         if captureActive {
             captureNote
         } else if !model.connected {
             Text(L10n.text("连接中…", "Connecting…"))
-        } else if model.captureShortcut == nil && homeSetup?.subscription.done == true {
-            Text(model.startHint).foregroundStyle(MainTheme.danger)
         } else if tasks > 0 || openHootInputTally.savedMinutes > 0 {
             HomeSummary(openHootTasks: tasks, savedMinutes: openHootInputTally.savedMinutes)
+        } else if model.captureShortcut == nil && homeSetup?.subscription.done == true {
+            Text(model.startHint).foregroundStyle(MainTheme.danger)
         }
     }
 

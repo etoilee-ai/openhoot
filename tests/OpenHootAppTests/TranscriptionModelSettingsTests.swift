@@ -231,6 +231,26 @@ final class TranscriptionModelSettingsTests: ModelSettingsTestCase {
         XCTAssertEqual(defaults.persistentDomain(forName: name)?[key] as? [String: String], shared)
     }
 
+    func testHomeOffersSpeechDownloadOnlyWhenItCanStart() async throws {
+        let home = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let library = SpeechModelLibrary(home: home, hubCache: home.appending(path: "hub"), systemLanguages: ["en"])
+        let session = ModelDownloadFixture.session([.init("abc")])
+        defer { session.invalidateAndCancel() }
+        let models = TranscriptionModels(library: library, session: session)
+        func speechAction() -> HomeSetup.Action? {
+            HomeSetup(model: models.setupStatus, taskModelReady: false, missing: [], snapshot: nil, intent: nil)
+                .model.action
+        }
+        XCTAssertEqual(speechAction(), .startModel)
+        let polish = try XCTUnwrap(models.polishPickerModel)
+        models.choose(fixture(for: polish))
+        XCTAssertEqual(models.busyID, polish.id)
+        XCTAssertNil(speechAction())
+        try await finish(models)
+        XCTAssertEqual(speechAction(), .startModel)
+    }
+
     func testDownloadsAndActivatesSpeechThenPolishOnlyAfterVerification() async throws {
         let home = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: home) }

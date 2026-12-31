@@ -109,7 +109,7 @@ struct OnboardingModelProgress: View {
                 Text(L10n.text("语音模型安装失败", "Speech model installation failed")).foregroundStyle(MainTheme.danger)
             case .ready:
                 Text(L10n.text("语音模型已就绪", "Speech model ready"))
-            case .missing, .unavailable, .downloaded:
+            case .missing, .unavailable, .downloaded, .waitingForInstaller:
                 EmptyView()
             }
         }
@@ -146,6 +146,8 @@ extension TranscriptionModels {
         if let speechCheckStatus { return speechCheckStatus }
         if captureNotice(forDictation: true) == nil { return .ready }
         guard let model = setupModel else { return .unavailable }
+        // Speech and polish share one installer. Only offer actions that can start now.
+        guard busyID == nil else { return .waitingForInstaller }
         if failedID == model.id { return .failed }
         return needsDownload(model) ? .missing : .downloaded
     }

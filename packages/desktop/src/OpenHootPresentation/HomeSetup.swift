@@ -34,6 +34,7 @@ package struct HomeSetup: Equatable {
 
     package enum Model: Equatable {
         case ready, missing, downloaded, failed, unavailable, verificationPending, settingsUnavailable
+        case waitingForInstaller
         case downloading(Int?)
     }
 
@@ -117,6 +118,10 @@ package struct HomeSetup: Equatable {
             return Item(
                 title: title, status: L10n.text("待校验", "Verification pending"),
                 mark: .todo, action: nil, actionTitle: nil)
+        case .waitingForInstaller:
+            return Item(
+                title: title, status: L10n.text("等待当前模型操作完成", "Waiting for the current model operation to finish"),
+                mark: .busy(nil), action: nil, actionTitle: nil)
         case .downloading(let percent):
             return Item(
                 title: title,

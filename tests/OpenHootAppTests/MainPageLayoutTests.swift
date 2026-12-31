@@ -111,6 +111,9 @@ import XCTest
         }
         if deferred {
             overlay.apply(.executors(.init(preferred: .codex, executors: [.init(id: .codex, state: .missing)])))
+        } else {
+            // A failed Voice Assistant shortcut registration must leave the usage summary in place.
+            overlay.captureShortcut = nil
         }
         var openedHome = false
         overlay.reportHomeSetup(
