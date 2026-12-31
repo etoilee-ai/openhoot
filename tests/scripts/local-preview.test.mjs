@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  mkdirSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -141,3 +149,53 @@ test("refuses to use an unrelated checkout as the integration directory", (t) =>
   assert.throws(() => integrate({ ...config, source: root, features: [] }));
   assert.equal(readFileSync(join(root, "capture"), "utf8"), "original\n");
 });
+
+test(
+  "a batch with a failed build never replaces the installed client",
+  { skip: process.platform !== "darwin" },
+  (t) => {
+    const { root, git, commit, feature } = fixture(t);
+    mkdirSync(join(root, "scripts/lib"), { recursive: true });
+    for (const script of [
+      "local-preview.mjs",
+      "lib/local-preview-app.mjs",
+      "lib/local-preview-git.mjs",
+    ]) {
+      copyFileSync(
+        new URL("../../scripts/" + script, import.meta.url),
+        join(root, "scripts", script),
+      );
+    }
+    git("add", "scripts");
+    const base = commit("scripts/build.sh", "echo synthetic-build-attempt; exit 1");
+    git("update-ref", "refs/remotes/origin/main", base);
+    const manager = join(root, "scripts/local-preview.mjs");
+    const cli = (cmd) =>
+      execFileSync(process.execPath, [manager, cmd], { cwd: root, stdio: "pipe" });
+    cli("init");
+    const home = join(root, "output/local-preview");
+    const app = join(home, "live/OpenHoot.app");
+    mkdirSync(app);
+    writeFileSync(join(app, "unchanged"), "last good build");
+    const inputs = [feature("preview-one", "capture"), feature("preview-two", "words")];
+    for (const pin of inputs) {
+      writeFileSync(
+        join(home, "runtime", "request-" + crypto.randomUUID() + ".json"),
+        JSON.stringify({ action: "ready", ...pin }),
+      );
+    }
+    assert.throws(() => cli("once"));
+    const status = JSON.parse(cli("status"));
+    assert.equal(status.phase, "failed");
+    assert.equal(status.pending.length, 0);
+    assert.equal(status.features.length, 2);
+    assert.ok(status.features.every((f) => f.state === "queued"));
+    assert.equal(readFileSync(join(app, "unchanged"), "utf8"), "last good build");
+    assert.equal(
+      readFileSync(join(home, "runtime/build.log"), "utf8").match(/^synthetic-build-attempt$/gm)
+        ?.length,
+      1,
+    );
+    assert.equal(git("branch", "--show-current"), inputs[1].branch);
+  },
+);
