@@ -189,7 +189,7 @@ struct ProofreadingDictionaryTests {
         let dictionary = ProofreadingDictionary()
         try dictionary.learn(["Velorr", "Nirre"])
         let draft = "给 VeloRR 增加了新功能。"
-        #expect(dictionary.learnedHints(raw: draft, draft: draft) == ["Velorr"])
+        #expect(dictionary.enabledSpellings == ["Velorr", "Nirre"])
         let audio = dictionary.concurrentMatches(raw: draft, draft: draft, nearby: [])
         #expect(audio.spellings == ["Velorr"])
         #expect(audio.dictionaryMatches.isEmpty && audio.nearby.isEmpty)
@@ -201,7 +201,7 @@ struct ProofreadingDictionaryTests {
         var entry = try #require(dictionary.entries.first { $0.term == "Velorr" })
         entry.enabled = false
         try dictionary.save(entry)
-        #expect(dictionary.learnedHints(raw: draft, draft: draft).isEmpty)
+        #expect(dictionary.enabledSpellings == ["Nirre"])
         #expect(dictionary.concurrentMatches(raw: draft, draft: draft, nearby: []).spellings.isEmpty)
     }
 
@@ -247,7 +247,7 @@ struct ProofreadingDictionaryTests {
         try dictionary.learn(["Luna", "蓝山", "Mira"])
         let text = "用 Luna 看蓝山和 KiteDesk 里的 Paper。"
         let nearby = ["Luna", "蓝山"] + (1...20).map { "Project\($0)" }
-        let hits = dictionary.matches(raw: "Mira", draft: text, nearby: nearby, selectedManual: [])
+        let hits = dictionary.matches(raw: "Mira", draft: text, nearby: nearby, selection: .concurrent)
         #expect(Set(hits.dictionaryMatches) == ["Luna", "蓝山"])
         #expect(hits.spellings.count == 20 && Set(hits.spellings).count == 20)
         #expect(hits.nearby == (1...18).map { "Project\($0)" })
@@ -354,7 +354,7 @@ struct ProofreadingDictionaryTests {
         let dictionary = ProofreadingDictionary(home: home)
         let draft = "Review MiraForge, Kite Desk and CloudPier."
         let names = ["MiraForge", "Kite Desk", "CloudPier"]
-        let pending = dictionary.matches(raw: draft, draft: draft, nearby: names, selectedManual: []).nearby
+        let pending = dictionary.matches(raw: draft, draft: draft, nearby: names, selection: .concurrent).nearby
         #expect(pending == names)
 
         let removed = Entry(term: "Mira Forge", enabled: true)

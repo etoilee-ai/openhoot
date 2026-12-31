@@ -51,13 +51,6 @@ package enum AppPreferences {
         bundle.object(forInfoDictionaryKey: "OpenHootEnvironment") as? String == "preview"
     }
 
-    /// Explicit local Preview opt-in. The normal release keeps the text gate before audio.
-    package static func parallelProofreadingRequested(in defaults: UserDefaults = .standard, bundle: Bundle = .main)
-        -> Bool
-    {
-        supportsVisibleContext(in: bundle) && defaults.bool(forKey: "openhoot.parallelProofreading")
-    }
-
     package static func mayExtractVisibleBody(in defaults: UserDefaults = .standard, bundle: Bundle = .main) -> Bool {
         supportsVisibleContext(in: bundle) && mayReviewWithLuna(in: defaults)
     }

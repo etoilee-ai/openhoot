@@ -392,24 +392,6 @@ final class TemporaryDictionary {
         send?(terms)
     }
 
-    /// During capture a stale target must not trigger an upload, even without screen hints.
-    func recordingHints() async -> [String]? { await recordingContext(includeBody: false) }
-
-    func recordingBody() async -> [String]? { await recordingContext(includeBody: true) }
-
-    private func recordingContext(includeBody: Bool) async -> [String]? {
-        guard recording, !sealed, enabled(), let verifyEditor, await verifyEditor(),
-            !Task.isCancelled, !sealed, enabled()
-        else { return nil }
-        guard let reading else { return [] }
-        guard reading.mayUse(), await reading.verifyColumn?() != false, !Task.isCancelled, !sealed, enabled(),
-            reading.mayUse()
-        else { return nil }
-        let names = extracted ?? []
-        guard includeBody else { return names }
-        return names.isEmpty ? reading.lines : VisibleBody.window(names + reading.lines)
-    }
-
     var current: Bool { verified && enabled() && reading?.mayUse() == true }
     var candidates: [String]? { current ? extracted : nil }
 

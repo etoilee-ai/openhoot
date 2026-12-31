@@ -29,8 +29,7 @@ final class WordReviewPool: Sendable {
         }
     }
 
-    /// Prefix and final review can overlap. Never queue one behind a recording
-    /// or let a cancellation interrupt another owner's turn.
+    /// Never queue a new recording behind another or let cancellation interrupt another owner's turn.
     func acquire(_ role: Role, id: UUID, abort: @escaping @Sendable () -> Void) -> WordReviewConnection {
         slots.withLock { slots in
             if let slot = slots[role] {

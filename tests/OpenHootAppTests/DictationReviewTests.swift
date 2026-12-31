@@ -270,8 +270,7 @@ struct DictationReviewTests {
             didChange: { _, _ in Issue.record("Unexpected change to an unchanged draft") })
         try await scene.wait { finished && released }
         await learning.work?.value
-        let expectedCalls = outcome == "released" ? ["text"] : ["text", "audio"]
-        #expect(calls == expectedCalls)
+        #expect(calls.sorted() == ["audio", "text"])
         let expected = ["unchanged", "released"].contains(outcome) ? ["青岚", "Mera"] : []
         #expect(dictionary.entries.map(\.term) == expected)
         #expect(dictionary.entries.allSatisfy { $0.source == .automatic })
@@ -312,8 +311,6 @@ struct DictationReviewTests {
         }
         let controller = DictationReviewController(surface: scene, copy: { _ in false }, previewPause: {})
         defer { controller.dismiss() }
-        let prefixes = PrefixReview()
-        prefixes.seal()
         controller.begin(
             id: "credits", original: draft, editor: scene.editor,
             astra: {
@@ -327,7 +324,7 @@ struct DictationReviewTests {
                                 #expect(lines == body)
                                 return decision
                             }, cancel: {}, enabled: { true })),
-                    allowAudioFallback: false, prefixes: prefixes, enabled: { true })
+                    allowAudioFallback: false, enabled: { true })
             },
             autoReplace: { true }, status: { trace.status($0.rawValue) },
             didKeep: { learning.keep($0, in: dictionary) },
@@ -371,7 +368,7 @@ struct DictationReviewTests {
                     context: ["Lin Xiaofeng 提到了 Android 和 Google Play。"], dictionary: dictionary, learning: learning,
                     session: .init(
                         request: { _, _, hints in
-                            #expect(hints.spellings == ["Lin Xiaofeng", "Android", "Google Play"])
+                            #expect(hints.spellings.isEmpty)
                             #expect(hints.dictionaryMatches.isEmpty)
                             return answer
                         }, cancel: {},
@@ -428,7 +425,7 @@ struct DictationReviewTests {
                     learning: learning,
                     session: .init(
                         request: { _, _, sent in
-                            #expect(sent.spellings == hints)
+                            #expect(sent.spellings.isEmpty)
                             return answer
                         }, cancel: {},
                         luna: .init(
@@ -668,7 +665,7 @@ struct DictationReviewTests {
         let audio = PreviewPause()
         let quick = PreviewPause()
         let preview = PreviewPause()
-        let fallback = outcome == "lunaFailed" || outcome == "optOut"
+        let fallback = outcome == "lunaFailed"
         let needsAudio = outcome == "wait" || outcome == "astraFailed" || (flagged && fallback)
         var audioCalls = 0
         var returned = false
@@ -679,8 +676,6 @@ struct DictationReviewTests {
                 .init(
                     request: { pcm, text, _ in
                         audioCalls += 1
-                        #expect(quick.finished)
-                        #expect(needsAudio)
                         #expect(pcm == Data([1, 2, 3, 4]) && text == draft)
                         await audio.wait()
                         if outcome == "astraFailed" { return .init(failure: .timeout) }
@@ -692,8 +687,7 @@ struct DictationReviewTests {
                             #expect(lines.isEmpty && spellings.isEmpty)
                             await quick.wait()
                             if outcome == "lunaFailed" { return nil }
-                            // A late release cannot override revocation. A late referral
-                            // cannot submit audio after typing or a new capture.
+                            // Neither late result can authorize an edit after cancellation.
                             return .init(review: outcome != "release" && outcome != "optOut", terms: [])
                         }, cancel: { closed += 1 }, enabled: { true }))
             })
@@ -730,14 +724,14 @@ struct DictationReviewTests {
             },
             didChange: { _, _ in Issue.record("No edit was authorized in this test") })
         #expect(!audio.waiting && !quick.waiting)
-        try await scene.wait { quick.waiting }
+        try await scene.wait { quick.waiting && audio.waiting }
         #expect(capsule.phase == .reviewing && capsule.caption?.text(in: .chinese) == "校对中")
-        #expect(audioCalls == 0)
+        #expect(audioCalls == 1)
         #expect(statuses == [.checking])
 
         if outcome == "typing" { scene.onInput?() }
         if outcome == "next" { review.dismiss(newRecording: true) }
-        if outcome == "optOut" { driver.cancelLuna() }
+        if outcome == "optOut" { driver.cancel(id: id) }
         quick.resume()
         if needsAudio {
             try await scene.wait { audio.waiting }
@@ -746,7 +740,7 @@ struct DictationReviewTests {
             audio.resume()
         }
         try await scene.wait { returned && quick.finished && closed == 2 }
-        #expect(audioCalls == (needsAudio ? 1 : 0))
+        #expect(audioCalls == 1)
         #expect(audio.finished == needsAudio)
         let expected: DictationReviewStatus =
             switch outcome {
@@ -754,6 +748,7 @@ struct DictationReviewTests {
             case "next": .newRecording
             case "release": .lunaReleased
             case "astraFailed": .astraTimedOut
+            case "optOut": .astraUnavailable
             case _ where fallback && !flagged: .astraUnavailable
             default: .previewing
             }

@@ -182,16 +182,8 @@ extension AppController {
     func dictationHeard(_ value: DictationTranscript) {
         // Only the dictation the capsule shows: never one cancelled before, nor in a spoken task.
         guard dictation.owns(value) else { return }
-        if let prefix = value.reviewPrefix {
-            guard value.id == dictation.id, astraCaptureID == dictation.id, dictation.phase == .listening,
-                privateDictationID == nil, model.codexConnected, AppPreferences.mayExtractVisibleBody()
-            else { return }
-            astraReview.stagePrefix(prefix, id: dictation.id, dictionary: proofreadingDictionary) { [weak self] in
-                self?.model.codexConnected == true && self?.astraCaptureID == value.id
-                    && AppPreferences.parallelProofreadingRequested()
-            }
-            return
-        }
+        // Ignore checkpoints from older helpers. Only the final draft can start audio review.
+        guard value.reviewPrefix == nil else { return }
         dictation.heard(value)
         guard value.ended || value.polishing else { return }
         let sensitive = privateDictationID == value.id

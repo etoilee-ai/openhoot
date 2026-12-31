@@ -42,9 +42,8 @@ package final class AstraDictationReview {
 
     private let enabled: @MainActor () -> Bool
     private let prepare: @MainActor (ContextTiming?, Bool) -> Session
-    private let preparePrefix: @MainActor () -> Session
-    private(set) var prefixes: PrefixReview?
-    package var usingParallelReview: Bool { prefixes != nil }
+    private var privateDelivery = false
+    package var usingParallelReview: Bool { !privateDelivery && session?.luna != nil }
     private var session: Session?
     private var id: String?
     private var audio = Data()
@@ -58,10 +57,11 @@ package final class AstraDictationReview {
 
     package init() {
         enabled = { AppPreferences.proofreadingEnabled() }
-        preparePrefix = { Self.audioSession(timing: nil, parallel: true) }
-        prepare = { timing, parallel in
+        prepare = { timing, ordinary in
+            let useLuna = AppPreferences.mayReviewWithLuna()
+            let parallel = ordinary && useLuna
             var session = Self.audioSession(timing: timing, parallel: parallel)
-            if AppPreferences.mayReviewWithLuna() {
+            if useLuna {
                 let luna = LunaWordReviewer(correcting: parallel) { timing?.reviewer("luna", $0) }
                 luna.prepare()
                 session.luna = QuickCheck(
@@ -84,18 +84,16 @@ package final class AstraDictationReview {
     }
 
     init(
-        enabled: @escaping @MainActor () -> Bool, preparePrefix: (@MainActor () -> Session)? = nil,
+        enabled: @escaping @MainActor () -> Bool,
         prepare: @escaping @MainActor () -> Session
     ) {
-        self.preparePrefix = preparePrefix ?? prepare
         self.enabled = enabled
         self.prepare = { _, _ in prepare() }
     }
 
-    package func begin(id: String, deferPreparation: Bool = false, origin: CaptureOrigin? = nil, parallel: Bool = false)
-    {
+    package func begin(id: String, deferPreparation: Bool = false, origin: CaptureOrigin? = nil) {
         let windowOnly = deferPreparation && origin != nil && AppPreferences.mayReadFrontWindow()
-        begin(id: id, deferPreparation: deferPreparation, parallel: parallel, windowOnly: windowOnly) {
+        begin(id: id, deferPreparation: deferPreparation, windowOnly: windowOnly) {
             guard let origin else { return nil }
             if windowOnly {
                 return TemporaryDictionary(origin: origin, trace: nil, windowOnly: true) { [enabled] in
@@ -106,8 +104,7 @@ package final class AstraDictationReview {
             let trace = UserDefaults.standard.bool(forKey: "openhoot.contextTermDiagnostics") ? ContextTrace() : nil
             return TemporaryDictionary(
                 origin: origin, trace: trace,
-                extractDuringRecording: !parallel
-                    || !UserDefaults.standard.bool(forKey: "openhoot.combinedProofreading")
+                extractDuringRecording: !UserDefaults.standard.bool(forKey: "openhoot.combinedProofreading")
             ) { [enabled] in
                 enabled() && AppPreferences.mayExtractVisibleBody()
             }
@@ -115,26 +112,16 @@ package final class AstraDictationReview {
     }
 
     func begin(
-        id: String, deferPreparation: Bool = false, parallel: Bool = false, windowOnly: Bool = false,
+        id: String, deferPreparation: Bool = false, windowOnly: Bool = false,
         makeContext: () -> TemporaryDictionary?
     ) {
         cancel()
         guard !id.isEmpty, enabled() else { return }
         self.id = id
         self.deferPreparation = deferPreparation
+        privateDelivery = deferPreparation
         // A deferred capture can start local OCR, never early extraction or audio review.
         if !deferPreparation || windowOnly { temporary = makeContext() }
-        if !deferPreparation && parallel { prefixes = PrefixReview() }
-    }
-
-    package func stagePrefix(
-        _ prefix: DictationTranscript.ReviewPrefix, id: String, dictionary: ProofreadingDictionary?,
-        permitted: @escaping @MainActor () -> Bool = { true }
-    ) {
-        guard id == self.id, !sealed, enabled(), let temporary, let luna = session?.luna, luna.active else { return }
-        prefixes?.stage(
-            prefix, audio: audio, recordingHints: temporary.recordingHints, dictionary: dictionary,
-            enabled: { [enabled] in enabled() && luna.active && permitted() }, prepare: preparePrefix)
     }
 
     /// A text check needs this recording's first pass, never a screen reading.
@@ -149,7 +136,7 @@ package final class AstraDictationReview {
         guard !pcm.isEmpty else { return }
         // Preparation has no access to audio or text. Never reuse a thread across recordings.
         if session == nil, !deferPreparation {
-            session = prepare(temporary?.trace?.timing, usingParallelReview)
+            session = prepare(temporary?.trace?.timing, !privateDelivery)
             if session?.luna?.active == true { temporary?.recordingStarted() }
         }
         audio.append(pcm)
@@ -165,7 +152,6 @@ package final class AstraDictationReview {
         }
         temporary?.trace?.timing.mark("stop")
         sealed = true
-        prefixes?.seal()
         guard let temporary, let dictionary, let deliver, enabled(), session?.luna?.active == true else {
             self.temporary?.seal()
             deliver?([], [])
@@ -183,11 +169,11 @@ package final class AstraDictationReview {
         }
     }
 
-    /// A newly concealed delivery may still use the ordinary, post-paste gate.
-    /// A prewarmed parallel proofreader can never become that gate.
+    /// A newly concealed paste needs a fresh routing-only session with no dictionary.
     package func discardContext() {
-        guard usingParallelReview else { return clearContext() }
         guard pending == nil else { return cancel() }
+        guard !privateDelivery else { return }
+        privateDelivery = true
         let restoreGate = session?.luna?.active == true
         cancelLuna()
         if restoreGate {
@@ -197,8 +183,6 @@ package final class AstraDictationReview {
     }
 
     private func clearContext() {
-        prefixes?.cancel()
-        prefixes = nil
         temporary?.cancel()
         temporary = nil
     }
@@ -282,14 +266,13 @@ package final class AstraDictationReview {
         // reviewer receives PCM, and its edit anchors must match that draft.
         rawDraft = nil
         let allowed: @MainActor () -> Bool = { [enabled] in enabled() && permitted() }
-        guard prefixes?.cancelled != true else { return .init(failure: .unavailable) }
-        let work = Task { [audio, deferPreparation, temporary, prefixes] in
+        let work = Task { [audio, deferPreparation, temporary, privateDelivery] in
             guard allowed(), !Task.isCancelled else { return Result(failure: .unavailable) }
             return await Self.review(
                 audio: audio, text: text, raw: raw, temporary: deferPreparation ? nil : temporary,
                 deferredWindow: deferPreparation ? temporary : nil,
-                dictionary: deferPreparation ? nil : dictionary, learning: deferPreparation ? nil : learning,
-                session: session, allowAudioFallback: allowAudioFallback, prefixes: prefixes,
+                dictionary: privateDelivery ? nil : dictionary, learning: privateDelivery ? nil : learning,
+                session: session, allowAudioFallback: allowAudioFallback, privateDelivery: privateDelivery,
                 enabled: allowed)
         }
         pending = work
@@ -316,23 +299,23 @@ package final class AstraDictationReview {
     }
 
     /// Luna owns the final decision even if the audio result is ready first.
-    /// Without an opted-in parallel session a referral precedes any audio request.
+    /// Only an unidentified field requires a referral before sending audio.
     static func review(
         audio: Data, text: String, raw: String, context: [String]? = nil, temporary: TemporaryDictionary? = nil,
         deferredWindow: TemporaryDictionary? = nil,
         dictionary: ProofreadingDictionary? = nil, learning: DictionaryLearning? = nil, session: Session,
-        allowAudioFallback: Bool, prefixes: PrefixReview? = nil,
+        allowAudioFallback: Bool, privateDelivery: Bool = false,
         enabled: @escaping @MainActor () -> Bool
     ) async -> Result {
         guard enabled(), !Task.isCancelled else { return Result(failure: .unavailable) }
-        // The manual list is independent of screen availability and local pronunciation.
+        // The saved list is independent of screen availability and local pronunciation.
         // The editor body and the full list never go to Astra.
         let trace = temporary?.trace
         var lines = temporary?.lines() ?? context ?? []
         let hasContext = temporary != nil || context != nil || deferredWindow != nil
         var nearby = [String]()
         var privateNames = [String]()
-        var selectedManual = [String]()
+        var offered = Set<Data>()
         var released = false
         var concurrent: Result?
         var textual = Result(edits: [])
@@ -341,15 +324,14 @@ package final class AstraDictationReview {
                 lines = await deferredWindow.verifiedLines()
                 guard enabled(), !Task.isCancelled, luna.active else { return .init(failure: .unavailable) }
             }
-            let manual = dictionary?.manualSpellings ?? []
-            let learned = hasContext ? dictionary?.learnedHints(raw: raw, draft: text) ?? [] : []
+            let saved = dictionary?.enabledSpellings ?? []
             let early = temporary?.candidates
             let names = dictionary?.allowedTemporaryHints(early ?? []) ?? []
             var seen = Set<String>()
-            let spellings = (manual + learned + names).filter { seen.insert($0).inserted }
+            let spellings = (saved + names).filter { seen.insert($0).inserted }
             if hasContext {
                 InputDiagnostics.record(
-                    "context", "jointCheck lines=\(lines.count) manual=\(manual.count) learned=\(learned.count)")
+                    "context", "jointCheck lines=\(lines.count) saved=\(saved.count)")
             }
             let body = early == nil ? lines : []
             trace?.update {
@@ -359,7 +341,7 @@ package final class AstraDictationReview {
             }
             let started = DispatchTime.now().uptimeNanoseconds
             let decision: LunaReviewDecision?
-            if let prefixes {
+            if !privateDelivery && deferredWindow == nil {
                 trace?.entry.parallel = true
                 // Both requests use the same recording. A focus notification
                 // during a model turn must not invalidate the response.
@@ -377,15 +359,9 @@ package final class AstraDictationReview {
                         guard enabled(), luna.active, names.isEmpty || temporary?.current == true else {
                             return Result(failure: .unavailable)
                         }
-                        let result = await prefixes.complete(
-                            audio: audio, raw: raw, draft: text, session: session, trace: trace
-                        ) { remainingRaw, remainingDraft in
-                            let hints =
-                                dictionary?.concurrentMatches(raw: remainingRaw, draft: remainingDraft, nearby: names)
-                                ?? .init()
-                            recordHints(hints, nearby: names, trace: trace)
-                            return hints
-                        }
+                        let hints = dictionary?.concurrentMatches(raw: raw, draft: text, nearby: names) ?? .init()
+                        recordHints(hints, nearby: names, trace: trace)
+                        let result = validated(await session.request(audio, text, hints), in: text)
                         guard !Task.isCancelled else { return Result(failure: .unavailable) }
                         trace?.update {
                             $0.astraMS = (DispatchTime.now().uptimeNanoseconds - started) / 1_000_000
@@ -393,16 +369,12 @@ package final class AstraDictationReview {
                         }
                         return result
                     })
-                guard let responses, enabled(), !Task.isCancelled, luna.active, !prefixes.cancelled
+                guard let responses, enabled(), !Task.isCancelled, luna.active
                 else {
                     return .init(failure: .unavailable)
                 }
                 decision = responses.decision
                 concurrent = responses.audio
-                if concurrent?.failure != nil {
-                    let ready = prefixes.available
-                    if !ready.edits.isEmpty { concurrent = ready }
-                }
                 if let decision { textual = validated(.init(edits: decision.edits), in: text) }
             } else {
                 decision = await luna.request(raw, text, body, spellings)
@@ -420,8 +392,8 @@ package final class AstraDictationReview {
                 }
                 released = !decision.review
                 privateNames = decision.privateNames
-                selectedManual = (decision.terms + textual.edits.map(\.replacement)).filter { term in
-                    manual.contains { $0.utf8.elementsEqual(term.utf8) }
+                if !textual.edits.isEmpty {
+                    offered = Set(saved.map { Data($0.utf8) })
                 }
                 // A dictionary match alone must never be treated as a new screen term.
                 nearby = decision.terms.filter { term in
@@ -432,7 +404,7 @@ package final class AstraDictationReview {
                 if hasContext { InputDiagnostics.record("context", "quickUnavailable") }
                 if !allowAudioFallback { return .init(failure: .unavailable) }
             }
-        } else if !allowAudioFallback || prefixes != nil {
+        } else if !allowAudioFallback {
             return .init(failure: .unavailable)
         }
         guard enabled(), !Task.isCancelled else { return .init(failure: .unavailable) }
@@ -455,47 +427,42 @@ package final class AstraDictationReview {
             }
             return .lunaRelease
         }
-        // Recheck exclusions after the network wait, before sending hints.
-        let matches: ProofreadingDictionary.Matches
-        if let deferredWindow {
-            // Verify Luna's selections against the captured text, never the next window.
-            // Drop the snapshot before waiting for Astra. These names never become learning evidence.
-            lines = nearby.isEmpty ? [] : await deferredWindow.verifiedLines()
-            guard enabled(), !Task.isCancelled else { return .init(failure: .unavailable) }
-            var seen = Set<String>()
-            let verified = nearby.filter { term in
-                AstraWordReviewExchange.validSpelling(term) && seen.insert(term).inserted
-                    && lines.contains { $0.range(of: term, options: .literal) != nil }
-            }
-            matches = .init(spellings: Array(verified.prefix(20)))
-            deferredWindow.cancel()
-            lines.removeAll()
-        } else {
-            matches =
-                dictionary?.matches(
-                    raw: raw, draft: text, nearby: nearby, selectedManual: selectedManual) ?? .init()
-        }
         let result: Result
         if released {
             result = textual
+        } else if let concurrent, !textual.edits.isEmpty {
+            // Recheck evidence after both turns. The audio hint budget does not limit
+            // which saved spellings Luna can use to resolve conflicting edits.
+            let active = (dictionary?.enabledSpellings ?? []).map { Data($0.utf8) }
+            let screen = (dictionary?.allowedTemporaryHints(nearby) ?? []).filter { term in
+                lines.contains { matchesWholeSpan(term, in: $0, requireUnique: false) }
+            }
+            let evidence = offered.intersection(active).union(screen.map { Data($0.utf8) })
+            result = merged(concurrent, textual, in: text, names: evidence)
+        } else if let concurrent {
+            result = concurrent
         } else {
-            let heard: Result
-            if let concurrent {
-                heard = concurrent
+            // Only a private field or a locally flagged capture without Luna can
+            // reach this path. Never submit a second copy of an ordinary recording.
+            let matches: ProofreadingDictionary.Matches
+            if let deferredWindow {
+                lines = nearby.isEmpty ? [] : await deferredWindow.verifiedLines()
+                guard enabled(), !Task.isCancelled else { return .init(failure: .unavailable) }
+                var seen = Set<String>()
+                let verified = nearby.filter { term in
+                    AstraWordReviewExchange.validSpelling(term) && seen.insert(term).inserted
+                        && lines.contains { $0.range(of: term, options: .literal) != nil }
+                }
+                matches = .init(spellings: Array(verified.prefix(20)))
+                deferredWindow.cancel()
+                lines.removeAll()
             } else {
-                recordHints(matches, nearby: nearby, trace: trace)
-                let started = DispatchTime.now().uptimeNanoseconds
-                heard = validated(await session.request(audio, text, matches), in: text)
-                trace?.entry.astraMS = (DispatchTime.now().uptimeNanoseconds - started) / 1_000_000
+                matches = dictionary?.matches(raw: raw, draft: text, selection: .fallback) ?? .init()
             }
-            // Re-evaluate evidence after both awaits. A removed spelling or a fragment
-            // of a longer screen name cannot overrule a conflicting audio correction.
-            let evidence = matches.spellings.filter { term in
-                let saved = dictionary?.entries.contains { $0.enabled && $0.term.utf8.elementsEqual(term.utf8) } == true
-                if saved, dictionary?.loadError == nil { return true }
-                return nearby.contains(term) && lines.contains { matchesWholeSpan(term, in: $0, requireUnique: false) }
-            }
-            result = merged(heard, textual, in: text, names: Set(evidence.map { Data($0.utf8) }))
+            recordHints(matches, nearby: [], trace: trace)
+            let started = DispatchTime.now().uptimeNanoseconds
+            result = validated(await session.request(audio, text, matches), in: text)
+            trace?.entry.astraMS = (DispatchTime.now().uptimeNanoseconds - started) / 1_000_000
         }
         guard enabled(), !Task.isCancelled else { return .init(failure: .unavailable) }
         trace?.update {

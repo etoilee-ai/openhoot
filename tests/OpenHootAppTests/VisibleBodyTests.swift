@@ -26,16 +26,11 @@ struct VisibleBodyTests {
         let preview = try build("preview")
         AppPreferences.applyProofreadingDefaults(in: defaults)
         #expect(AppPreferences.mayExtractVisibleBody(in: defaults, bundle: preview))
-        #expect(!AppPreferences.parallelProofreadingRequested(in: defaults, bundle: preview))
-        defaults.set(true, forKey: "openhoot.parallelProofreading")
-        #expect(AppPreferences.parallelProofreadingRequested(in: defaults, bundle: preview))
-        #expect(!AppPreferences.parallelProofreadingRequested(in: defaults))
         #expect(!AppPreferences.mayReadFrontWindow(in: defaults, bundle: preview))
         defaults.set(true, forKey: "openhoot.windowOCR")
         #expect(AppPreferences.mayReadFrontWindow(in: defaults, bundle: preview))
         for environment in ["development", "production"] {
             let other = try build(environment)
-            #expect(!AppPreferences.parallelProofreadingRequested(in: defaults, bundle: other))
             #expect(!AppPreferences.mayExtractVisibleBody(in: defaults, bundle: other))
             #expect(!AppPreferences.mayReadFrontWindow(in: defaults, bundle: other))
         }

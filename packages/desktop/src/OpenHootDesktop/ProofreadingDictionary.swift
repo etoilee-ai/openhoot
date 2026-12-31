@@ -128,12 +128,11 @@ package final class ProofreadingDictionary {
         var hasManual = false
     }
 
-    /// Let Luna compare across languages. Aliases and disabled entries stay local.
-    var manualSpellings: [String] {
+    /// Luna judges relevance across the entire dictionary. Aliases stay local.
+    var enabledSpellings: [String] {
         guard loadError == nil else { return [] }
         return entries.compactMap { entry in
-            guard entry.enabled, entry.source == .manual, AstraWordReviewExchange.validSpelling(entry.term)
-            else { return nil }
+            guard entry.enabled, AstraWordReviewExchange.validSpelling(entry.term) else { return nil }
             return entry.term
         }
     }
@@ -151,35 +150,28 @@ package final class ProofreadingDictionary {
         return Array(allowedTemporaryHints(hits).prefix(20))
     }
 
-    func learnedHints(raw: String, draft: String) -> [String] {
-        guard loadError == nil else { return [] }
-        let exact = exactDraftSpellings(draft).filter { !manual.containsPronunciation(of: $0) }
-        return exact
-            + allowedTemporaryHints(automatic.hints(raw: raw, draft: draft)).filter {
-                !manual.containsPronunciation(of: $0)
-            }
+    enum Selection {
+        case local, concurrent, fallback
     }
 
-    /// Luna selects additional manual hints. Recompute draft matches after the wait,
-    /// including when Luna referred the audio without returning any candidates.
-    /// Only the separate polish experiment still looks up manual aliases locally.
+    /// Audio starts without waiting for Luna. The limited local hints never
+    /// determine which saved spellings the text reviewer can consider.
     func matches(
-        raw: String, draft: String, nearby: [String] = [], selectedManual: [String]? = nil
+        raw: String, draft: String, nearby: [String] = [], selection: Selection = .local
     ) -> Matches {
         guard loadError == nil else { return Matches() }
-        let explicit: [String]
-        if let selectedManual {
-            let active = Set(manualSpellings.map { Data($0.utf8) })
-            explicit = selectedManual.filter { active.contains(Data($0.utf8)) }
-        } else {
-            explicit = manual.hints(raw: raw, draft: draft)
-        }
-        let matched = selectedManual == nil ? [] : exactDraftSpellings(draft)
-        let limit = nearby.isEmpty && selectedManual == nil ? 8 : 20
+        let explicit =
+            selection == .fallback
+            ? []
+            : manual.hints(raw: raw, draft: draft)
+                .filter(AstraWordReviewExchange.validSpelling)
+        let matched = selection == .local ? [] : exactDraftSpellings(draft)
+        let limit = nearby.isEmpty && selection == .local ? 8 : 20
         var seen = Set(matched.map(Self.normalized))
         let additional = explicit.filter { seen.insert(Self.normalized($0)).inserted }.prefix(limit - matched.count)
         var result = Matches(
-            spellings: matched + additional, dictionaryMatches: matched, hasManual: !explicit.isEmpty)
+            spellings: matched + additional, dictionaryMatches: matched,
+            hasManual: !explicit.isEmpty)
         guard result.spellings.count < limit else { return result }
         func append(_ candidates: [String], local: Bool) {
             for spelling in allowedTemporaryHints(candidates) {
@@ -206,7 +198,7 @@ package final class ProofreadingDictionary {
     /// A concurrent audio request cannot wait for Luna's selection. Keep exact saved
     /// names as evidence and use the existing local index for likely spellings.
     func concurrentMatches(raw: String, draft: String, nearby: [String]) -> Matches {
-        matches(raw: raw, draft: draft, nearby: nearby, selectedManual: manual.hints(raw: raw, draft: draft))
+        matches(raw: raw, draft: draft, nearby: nearby, selection: .concurrent)
     }
 
     package func hints(raw: String, draft: String) -> [String] {

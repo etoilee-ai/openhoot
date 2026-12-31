@@ -377,11 +377,7 @@ final class AppController: NSObject, NSApplicationDelegate {
                 guard let self else { return }
                 self.updateCallDetection()
                 if !AppPreferences.mayExtractVisibleBody() { self.cancelDictionaryLearning() }
-                if self.astraCaptureID != nil,
-                    !AppPreferences.proofreadingEnabled()
-                        || (self.astraReview.usingParallelReview
-                            && !AppPreferences.parallelProofreadingRequested())
-                {
+                if self.astraCaptureID != nil, !AppPreferences.proofreadingEnabled() {
                     self.cancelAstraReview()
                 } else if self.astraCaptureID != nil, !AppPreferences.mayReviewWithLuna() {
                     if self.astraReview.usingParallelReview {
@@ -564,9 +560,7 @@ final class AppController: NSObject, NSApplicationDelegate {
 
     func refreshReviewResidents() {
         guard let previous = reviewResidentsEnabled else { return }
-        let enabled =
-            model.codexConnected && AppPreferences.parallelProofreadingRequested()
-            && AppPreferences.mayReviewWithLuna()
+        let enabled = model.codexConnected && AppPreferences.mayReviewWithLuna()
         guard previous != enabled else { return }
         reviewResidentsEnabled = enabled
         WordReviewResidents.configure(enabled: enabled)

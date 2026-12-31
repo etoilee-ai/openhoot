@@ -68,8 +68,6 @@ package final class ContextTrace {
         var polishFailed: Bool?
         var insertedFallback: Bool?
         var parallel: Bool?
-        var prefixCount: Int?
-        var tailMS: Int?
         var proposed: Int?
         var valid: Int?
         var inFirstPass: [String]?

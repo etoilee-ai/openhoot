@@ -50,7 +50,7 @@ struct ContextDiagnosticsTests {
         #expect(!contents.contains("NeverDelivered"))
     }
 
-    @Test func onlyVisibleTermsSurviveAcrossRecognitionReferralAndAudioReview() async throws {
+    @Test func onlyVisibleTermsAreLoggedDuringParallelReview() async throws {
         defer { cleanUp() }
         let journal = ContextDiagnostics(home: home, queue: queue)
         let trace = ContextTrace()
@@ -73,7 +73,7 @@ struct ContextDiagnosticsTests {
             prepare: {
                 .init(
                     request: { _, _, matches in
-                        #expect(Set(matches.spellings) == Set(names + hidden))
+                        #expect(Set(matches.spellings) == Set(names + ["HiddenExact"]))
                         #expect(Set(matches.dictionaryMatches) == ["Boreal", "HiddenExact"])
                         return .init(edits: [.init(original: "Aero", replacement: "Arvo")], returnedCount: 2)
                     }, cancel: {},
@@ -128,7 +128,8 @@ struct ContextDiagnosticsTests {
         #expect(row["lunaHints"] as? [String] == names)
         #expect(row["lunaSelected"] as? [String] == ["Arvo"])
         #expect(row["lunaDecision"] as? String == "refer")
-        #expect(row["astraTotal"] as? Int == 5)
+        #expect(row["parallel"] as? Bool == true)
+        #expect(row["astraTotal"] as? Int == 4)
         #expect(row["matchedDictionaryCount"] as? Int == 2)
         #expect(row["matchedScreenTerms"] as? [String] == ["Boreal"])
         let hints = try #require(row["astraHints"] as? [String])
@@ -176,8 +177,8 @@ struct ContextDiagnosticsTests {
         let result = await AstraDictationReview.review(
             audio: Data([0, 0]), text: "Draft", raw: "Raw", temporary: context, dictionary: dictionary,
             session: .init(
-                request: { _, _, _ in
-                    Issue.record("Unexpected audio review")
+                request: { audio, _, hints in
+                    #expect(audio == Data([0, 0]) && hints.spellings.isEmpty)
                     return .init(edits: [])
                 }, cancel: {},
                 luna: .init(
@@ -191,7 +192,7 @@ struct ContextDiagnosticsTests {
         context.cancel()
     }
 
-    @Test func unavailableReadingAndLunaReleaseLeaveNoAudioOrScreenHints() async throws {
+    @Test func unavailableReadingLeavesNoScreenHintsAndReleaseDiscardsAudioEdits() async throws {
         defer { cleanUp() }
         let journal = ContextDiagnostics(home: home, queue: queue)
         let trace = ContextTrace()
@@ -202,8 +203,8 @@ struct ContextDiagnosticsTests {
         let result = await AstraDictationReview.review(
             audio: Data([0, 0]), text: "DraftMarker", raw: "RawMarker", temporary: temporary,
             session: .init(
-                request: { _, _, _ in
-                    Issue.record("Unexpected audio review")
+                request: { audio, _, hints in
+                    #expect(audio == Data([0, 0]) && hints.spellings.isEmpty)
                     return .init(edits: [])
                 }, cancel: {},
                 luna: .init(
@@ -215,6 +216,7 @@ struct ContextDiagnosticsTests {
         #expect(row["extraction"] as? String == "notStarted")
         #expect(row["extracted"] as? [String] == [])
         #expect(row["lunaDecision"] as? String == "release")
-        #expect(row["astraTotal"] == nil && row["astraMS"] == nil && row["valid"] == nil)
+        #expect(row["parallel"] as? Bool == true && row["astraTotal"] as? Int == 0)
+        #expect(row["astraHints"] as? [String] == [] && row["valid"] == nil)
     }
 }
