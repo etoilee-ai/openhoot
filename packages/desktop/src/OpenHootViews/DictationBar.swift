@@ -21,10 +21,11 @@ package final class DictationBarController {
     private let model: DictationModel
     private let panel: NSPanel
 
-    package init(model: DictationModel, meter: LevelMeter) {
-        self.model = model
-        panel = NSPanel(
-            contentRect: CGRect(origin: .zero, size: Self.canvas),
+    private let cursor: DictationCursorWindow
+
+    static func overlay(size: CGSize) -> NSPanel {
+        let panel = NSPanel(
+            contentRect: CGRect(origin: .zero, size: size),
             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
         panel.isOpaque = false
         panel.backgroundColor = .clear
@@ -40,7 +41,14 @@ package final class DictationBarController {
         panel.becomesKeyOnlyIfNeeded = true
         // The capsule only reports status. Approval stays beside the editor.
         panel.ignoresMouseEvents = true
-        let host = NSHostingView(rootView: DictationBarView(model: model, meter: meter))
+        return panel
+    }
+
+    package init(model: DictationModel, meter: LevelMeter) {
+        self.model = model
+        panel = Self.overlay(size: Self.canvas)
+        cursor = DictationCursorWindow(model: model)
+        let host = NSHostingView(rootView: DictationBarView(model: model, meter: meter, cursor: cursor))
         host.sizingOptions = []
         panel.contentView = host
         follow()
@@ -59,6 +67,7 @@ package final class DictationBarController {
     }
 
     private func update() {
+        if model.phase != .listening { cursor.stop() }
         guard model.visible else {
             panel.orderOut(nil)
             return
@@ -84,7 +93,8 @@ package final class DictationBarController {
 struct DictationBarView: View {
     let model: DictationModel
     let meter: LevelMeter
-    @AppStorage(AppPreferences.capsuleLiveTextKey) private var showsLiveText = false
+    var cursor: DictationCursorWindow?
+    var preference = SpeakingPreference()
     @ReduceMotion private var reduceMotion
 
     private static let background = Color(red: 24 / 255, green: 24 / 255, blue: 28 / 255)
@@ -92,11 +102,21 @@ struct DictationBarView: View {
     private static let muted = Color.white.opacity(0.55)
 
     var body: some View {
-        if model.visible { capsule }
+        if model.visible {
+            capsule
+                .onChange(of: cursorSession, initial: true) { cursor?.follow(cursorSession) }
+        }
+    }
+
+    private var cursorSession: String? {
+        guard preference.display == .cursor, model.kind == .input, model.phase == .listening, !model.practice
+        else { return nil }
+        return model.id
     }
 
     private var capsule: some View {
-        let caption = showsLiveText ? model.liveCaption : nil
+        let showBelow = preference.display != .voice && cursor?.showing != model.id
+        let caption = showBelow ? model.liveCaption : nil
         // Switch directly from the waveform to the labelled progress view.
         let animate =
             !reduceMotion && model.phase != .finishing && model.phase != .verifyingReview && model.phase != .reviewing
@@ -118,7 +138,7 @@ struct DictationBarView: View {
             .environment(\.colorScheme, .dark)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(model.spoken ?? "")
-            .accessibilityValue(caption ?? "")
+            .accessibilityValue(preference.display == .voice ? "" : model.liveCaption ?? "")
     }
 
     @ViewBuilder private func content(caption: String?) -> some View {
