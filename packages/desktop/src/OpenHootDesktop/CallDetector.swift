@@ -19,8 +19,8 @@ package actor CallDetector {
 
     private static let applications = [
         "us.zoom.xos", "com.microsoft.teams2", "com.microsoft.teams", "com.tinyspeck.slackmacgap",
-        "com.electron.lark", "com.larksuite.larkApp", "com.tencent.meeting", "com.cisco.webexmeetingsapp",
-        "com.cisco.webex2", "com.hnc.Discord", "com.apple.FaceTime",
+        "com.electron.lark", "com.larksuite.larkApp", "com.tencent.meeting", "com.tencent.xinWeChat",
+        "com.cisco.webexmeetingsapp", "com.cisco.webex2", "com.hnc.Discord", "com.apple.FaceTime",
         "com.google.Chrome", "com.google.Chrome.beta", "com.google.Chrome.canary", "org.chromium.Chromium",
         "com.microsoft.edgemac", "company.thebrowser.Browser", "company.thebrowser.dia",
         "com.apple.Safari", "com.apple.SafariTechnologyPreview", "org.mozilla.firefox",
