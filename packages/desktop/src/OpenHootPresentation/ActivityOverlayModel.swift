@@ -121,9 +121,18 @@ package final class ActivityOverlayModel {
     /// when the page showing it is rebuilt.
     package internal(set) var executorStateSince: [ExecutorsSnapshot.ID: Date] = [:]
     /// Problems on the app's side (microphone, core process); the core reports its own in `core.error`.
+    /// A connection failure temporarily takes precedence over the last capture problem.
+    @ObservationIgnored package var connectionProblem: AppText? {
+        didSet { refreshProblem() }
+    }
+    @ObservationIgnored var captureProblem: (message: AppText, action: IslandAction?)?
     var localProblemText: AppText?
     package var localProblem: String? { localProblemText?.text }
     package internal(set) var problemAction: IslandAction?
+    /// Home already offers the model and permission actions in its setup checklist.
+    package var homeProblemAction: IslandAction? {
+        problemAction?.homeSetupID == nil ? problemAction : nil
+    }
     /// Shown for as long as it is set: what the user has to do before capture can start.
     var hintText: AppText?
     package var hint: String? { hintText?.text }
@@ -150,11 +159,13 @@ package final class ActivityOverlayModel {
     /// A row's button: the action of a problem or of an information toast.
     package struct IslandAction {
         let title: AppText
+        let homeSetupID: UUID?
         package var label: String { title.text }
         package var run: @MainActor () -> Void
 
-        package init(label: AppText, run: @escaping @MainActor () -> Void) {
+        package init(label: AppText, homeSetupID: UUID? = nil, run: @escaping @MainActor () -> Void) {
             title = label
+            self.homeSetupID = homeSetupID
             self.run = run
         }
     }
@@ -252,6 +263,7 @@ package final class ActivityOverlayModel {
     enum Pending {
         case cue(Cue, task: CueTask)
         case notice(AppText)
+        case homeSetup
         case info(AppText, action: IslandAction?)
     }
     @ObservationIgnored var heardWakes: [String] = []
@@ -389,6 +401,7 @@ package enum Toast: Equatable {
     case cue(Cue, tasks: [TaskSnapshot])
     /// A problem the user has to know about.
     case notice(AppText, action: AppText?)
+    case homeSetup(AppText, action: AppText?)
     /// Plain information about something the user just did, such as turning result pages off.
     case info(AppText, action: AppText?)
 
@@ -398,7 +411,7 @@ package enum Toast: Equatable {
     @MainActor func row(in language: AppLanguage) -> RowContent? {
         switch self {
         case .cue(let cue, let tasks): ActivityOverlayModel.toastRow(cue, tasks, language: language)
-        case .notice(let text, let action):
+        case .notice(let text, let action), .homeSetup(let text, let action):
             .problem(text.text(in: language), action: action?.text(in: language))
         case .info(let text, let action):
             .notice(text.text(in: language), action: action?.text(in: language))

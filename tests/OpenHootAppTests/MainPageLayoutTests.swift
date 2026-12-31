@@ -37,17 +37,6 @@ import XCTest
         window.contentView = host
         defer { window.contentView = nil }
 
-        func button(_ title: String, in node: AnyObject) -> AnyObject? {
-            if node.accessibilityRole?() == .button,
-                node.accessibilityLabel?() == title || node.accessibilityTitle?() == title
-            {
-                return node
-            }
-            for child in node.accessibilityChildren?() ?? [] {
-                if let match = button(title, in: child as AnyObject) { return match }
-            }
-            return nil
-        }
         let start = L10n.text("开始", "Start")
         let stop = L10n.text("停止", "Stop")
         try await waitForLayout(in: host) { button(MainSection.home.title, in: host) != nil }
@@ -60,6 +49,85 @@ import XCTest
         try await waitForLayout(in: host) { button(stop, in: host) == nil }
         XCTAssertEqual(stops, 1)
         XCTAssertNil(button(start, in: host))
+    }
+
+    private func button(_ title: String, in node: AnyObject) -> AnyObject? {
+        element(.button, title, in: node)
+    }
+
+    private func element(_ role: NSAccessibility.Role, _ title: String, in node: AnyObject) -> AnyObject? {
+        if node.accessibilityRole?() == role,
+            node.accessibilityLabel?() == title || node.accessibilityTitle?() == title
+        {
+            return node
+        }
+        for child in node.accessibilityChildren?() ?? [] {
+            if let match = element(role, title, in: child as AnyObject) { return match }
+        }
+        return nil
+    }
+
+    func testHomeKeepsSpeechModelRecoveryInTheSetupCard() async throws {
+        let suite = "home-recovery-\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let home = FileManager.default.temporaryDirectory.appending(path: suite, directoryHint: .isDirectory)
+        let session = ModelDownloadFixture.session([])
+        defer {
+            session.invalidateAndCancel()
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: home)
+        }
+        defaults.set(AppPreferences.language().rawValue, forKey: AppPreferences.languageKey)
+        defaults.set(true, forKey: AppPreferences.homeSetupDismissedKey)
+        let library = SpeechModelLibrary(home: home, hubCache: home.appending(path: "cache"), systemLanguages: ["en"])
+        let models = TranscriptionModels(library: library, session: session)
+        let notice = try XCTUnwrap(models.captureNotice(forDictation: true))
+        let overlay = connectedOverlay()
+        var openedHome = false
+        overlay.reportHomeSetup(
+            problem: { [weak models] in models?.captureNotice(forDictation: true)?.message },
+            showHome: { openedHome = true })
+        XCTAssertEqual(overlay.localProblem, notice.message.text)
+        let setupAction = try XCTUnwrap(overlay.problemAction)
+        overlay.pointer(inside: true)
+        overlay.click()
+        XCTAssertTrue(openedHome)
+        let meetings = MeetingFixture(home: home, openHub: false)
+        let (window, host) = try pageHost(
+            size: CGSize(width: 1040, height: 720), defaults: defaults, state: MainWindowState(defaults: defaults),
+            overlay: overlay, models: models, meetings: meetings, history: OpenHootInputHistory(),
+            dictionary: DictionaryModel(dictionary: ProofreadingDictionary()))
+        defer { window.contentView = nil }
+        let heading = NSAccessibility.Role(rawValue: "AXHeading")
+        try await waitForLayout(in: host) { element(heading, setupAction.label, in: host) != nil }
+        XCTAssertNil(button(notice.action.text, in: host))
+        XCTAssertNil(button(setupAction.label, in: host))
+        if ProcessInfo.processInfo.environment["OPENHOOT_VIEW_PREVIEW_DIR"] != nil {
+            try renderPreview("home-model-missing", in: host)
+        }
+
+        // Restore the local model without making another capture attempt to clear the earlier notice.
+        let speech = try XCTUnwrap(models.setupModel)
+        try makeInventory(speech, in: library.directory(for: speech))
+        try library.save(.init(model: speech))
+        models.refresh()
+        XCTAssertNil(models.captureNotice(forDictation: true))
+        try await waitForLayout(in: host) {
+            element(heading, L10n.text("随时可以开始", "Ready when you are"), in: host) != nil && overlay.localProblem == nil
+        }
+        XCTAssertNil(overlay.problemAction)
+        XCTAssertNil(overlay.toast)
+        XCTAssertNil(button(notice.action.text, in: host))
+        XCTAssertNil(button(setupAction.label, in: host))
+        if ProcessInfo.processInfo.environment["OPENHOOT_VIEW_PREVIEW_DIR"] != nil {
+            try renderPreview("home-model-restored", in: host)
+        }
+
+        let settings = AppText("打开系统设置", "Open System Settings")
+        overlay.report(
+            problem: AppText("麦克风不可用", "Microphone unavailable"),
+            action: .init(label: settings) { XCTFail() })
+        try await waitForLayout(in: host) { button(settings.text, in: host) != nil }
     }
 
     func testStandardPages() async throws { try await pages(1040, 720, .chinese) }
@@ -132,10 +200,7 @@ import XCTest
         let state = MainWindowState(defaults: defaults)
         state.selection = expanded ? .settings : .home
         if expanded { state.openSettings = [.subscription, .transcription, .intentDetection, .taskExecution] }
-        let overlay = ActivityOverlayModel(
-            geometry: .init(
-                hasNotch: false, notchWidth: 184, rowHeight: 32, topInset: 6,
-                centerX: 720, topY: 900, screenWidth: 1440))
+        let overlay = connectedOverlay()
         let history = OpenHootInputHistory()
         let names = dictionary.entries.prefix(15).map(\.term)
         for index in 1...5 {
@@ -153,9 +218,6 @@ import XCTest
                 )
             }
         }
-        overlay.captureShortcut = AppText("右 ⌥ Option", "Right ⌥ Option")
-        overlay.setConnected(true)
-        overlay.apply(.executors(.init(preferred: .codex, executors: [.init(id: .codex, state: .ready)])))
         let code = language == .chinese ? "zh" : "en"
         let library = SpeechModelLibrary(home: home, hubCache: home.appending(path: "cache"), systemLanguages: [code])
         let recognizer = try XCTUnwrap(DictationLanguage.rankedASR(for: code).first)
@@ -166,34 +228,13 @@ import XCTest
         defer { session.invalidateAndCancel() }
         let models = TranscriptionModels(library: library, session: session)
         models.prepareForLaunch(onboarding: false, defaults: defaults)
-        let intent = IntentModels(home: home)
-        intent.fetchCatalog = { _, _ in [.init(id: "default", name: "Default")] }
         let meetings = MeetingFixture(home: home, openHub: false)
         defer { XCTAssertTrue(meetings.sent.isEmpty) }
-        let main = MainWindowView(
-            model: overlay, state: state, details: CaptureDetailStore(port: 0, resolvePort: { nil }),
-            inputDevices: AudioInputDevices(), hotkey: HotkeyMonitor(defaults: defaults),
-            recordActions: RecordActions(), meetings: meetings.windows,
-            speechModels: models,
-            intentModels: intent, agents: InstalledAgents(home: home, application: { _ in nil }),
-            meter: LevelMeter(), stopCapture: {}, openDebug: {}, onboarding: OnboardingFlow(),
-            permissions: SystemPermissions(
-                openURL: { _ in false }, screenRecordingInNewLaunch: { nil }, requestMicrophone: { false },
-                readStatuses: { Dictionary(uniqueKeysWithValues: PermissionKind.allCases.map { ($0, .granted) }) }),
-            send: { _ in XCTFail("No helper messages when viewing sample pages.") }, finishOnboarding: {},
-            openHootInputTally: OpenHootInputTally(defaults: defaults),
-            openHootInputHistory: history, dictionaryModel: model,
-            openHootInsights: try sampleInsights(history))
         let size = CGSize(width: width, height: height)
-        let host = NSHostingView(
-            rootView: main.frame(width: size.width, height: size.height)
-                .defaultAppStorage(defaults).environment(\.accessibilityEnabled, true)
-                .environment(\.forceReduceMotion, true))
-        let window = NSWindow(
-            contentRect: .init(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
-        window.contentView = host
+        let (window, host) = try pageHost(
+            size: size, defaults: defaults, state: state, overlay: overlay, models: models,
+            meetings: meetings, history: history, dictionary: model)
         defer { window.contentView = nil }
-        host.appearance = NSAppearance(named: .aqua)
         func snapshot(_ name: String) async throws {
             try await Task.sleep(for: .milliseconds(75))
             host.layoutSubtreeIfNeeded()
@@ -220,5 +261,49 @@ import XCTest
             overlay.apply(.transcript(Transcript(text: "帮我整理一下今天的项目进展。", speaker: nil, final: false, at: 0)))
             try await snapshot("page-live")
         }
+    }
+
+    private func connectedOverlay() -> ActivityOverlayModel {
+        let overlay = ActivityOverlayModel(
+            geometry: .init(
+                hasNotch: false, notchWidth: 184, rowHeight: 32, topInset: 6,
+                centerX: 720, topY: 900, screenWidth: 1440))
+        overlay.captureShortcut = AppText("右 ⌥ Option", "Right ⌥ Option")
+        overlay.setConnected(true)
+        overlay.apply(.executors(.init(preferred: .codex, executors: [.init(id: .codex, state: .ready)])))
+        return overlay
+    }
+
+    private func pageHost(
+        size: CGSize, defaults: UserDefaults, state: MainWindowState, overlay: ActivityOverlayModel,
+        models: TranscriptionModels, meetings: MeetingFixture, history: OpenHootInputHistory,
+        dictionary: DictionaryModel
+    ) throws -> (NSWindow, NSView) {
+        let home = meetings.home
+        let intent = IntentModels(home: home)
+        intent.fetchCatalog = { _, _ in [.init(id: "default", name: "Default")] }
+        let main = MainWindowView(
+            model: overlay, state: state, details: CaptureDetailStore(port: 0, resolvePort: { nil }),
+            inputDevices: AudioInputDevices(), hotkey: HotkeyMonitor(defaults: defaults),
+            recordActions: RecordActions(), meetings: meetings.windows,
+            speechModels: models,
+            intentModels: intent, agents: InstalledAgents(home: home, application: { _ in nil }),
+            meter: LevelMeter(), stopCapture: {}, openDebug: {}, onboarding: OnboardingFlow(),
+            permissions: SystemPermissions(
+                openURL: { _ in false }, screenRecordingInNewLaunch: { nil }, requestMicrophone: { false },
+                readStatuses: { Dictionary(uniqueKeysWithValues: PermissionKind.allCases.map { ($0, .granted) }) }),
+            send: { _ in XCTFail("No helper messages when viewing sample pages.") }, finishOnboarding: {},
+            openHootInputTally: OpenHootInputTally(defaults: defaults),
+            openHootInputHistory: history, dictionaryModel: dictionary,
+            openHootInsights: try sampleInsights(history))
+        let host = NSHostingView(
+            rootView: main.frame(width: size.width, height: size.height)
+                .defaultAppStorage(defaults).environment(\.accessibilityEnabled, true)
+                .environment(\.forceReduceMotion, true))
+        let window = NSWindow(
+            contentRect: .init(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = host
+        host.appearance = NSAppearance(named: .aqua)
+        return (window, host)
     }
 }

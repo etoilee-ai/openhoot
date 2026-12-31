@@ -134,35 +134,22 @@ extension AppController {
         if connected {
             client.send(.dictationModelsChanged)
             failedAttempts = 0
-            connectionProblem = nil
+            model.connectionProblem = nil
             coreProcess?.attached()
             finishLaunchIfReady()
         } else {
             if capturing { stopCapture(tellCore: false) } else { cancelPendingCapture() }
         }
-        refreshProblem()
     }
 
     func coreUnreachable() {
         if let coreProcess {
-            connectionProblem = coreProcess.connectionProblem()
+            model.connectionProblem = coreProcess.connectionProblem()
         } else {
             failedAttempts += 1
-            connectionProblem =
+            model.connectionProblem =
                 failedAttempts >= 5
                 ? AppText("连不上核心，正在重试", "Cannot reach the core. Retrying.") : nil
         }
-        refreshProblem()
-    }
-
-    func refreshProblem() {
-        model.report(
-            problem: connectionProblem ?? captureProblem,
-            action: connectionProblem == nil ? captureProblemAction : nil)
-    }
-
-    func clearCaptureProblem() {
-        captureProblem = nil
-        captureProblemAction = nil
     }
 }

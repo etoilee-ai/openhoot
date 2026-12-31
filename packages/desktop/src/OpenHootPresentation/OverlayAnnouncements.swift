@@ -73,7 +73,7 @@ extension ActivityOverlayModel {
         guard holdsNews else { return true }
         switch pending {
         case .cue(_, let task): return requested.contains(task.id)
-        case .notice, .info: return true
+        case .notice, .homeSetup, .info: return true
         }
     }
 
@@ -129,6 +129,11 @@ extension ActivityOverlayModel {
                     }
                 }
             }
+        case .homeSetup:
+            queue.remove(at: index)
+            guard let localProblemText, let problemAction, problemAction.homeSetupID != nil else { return showNext() }
+            duration = Self.actionNoticeDuration
+            nextToast = .homeSetup(localProblemText, action: problemAction.title)
         case .notice(let text):
             queue.remove(at: index)
             let action = text == localProblemText ? problemAction?.title : nil

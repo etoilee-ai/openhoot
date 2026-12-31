@@ -354,7 +354,7 @@ package struct MainWindowView: View {
     }
 
     @ViewBuilder private var problemButton: some View {
-        if let action = model.problemAction {
+        if let action = model.homeProblemAction {
             Button(action.label, action: action.run).buttonStyle(MainButtonStyle())
         }
     }

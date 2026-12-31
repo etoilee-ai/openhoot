@@ -57,8 +57,7 @@ extension AppController {
     /// task, and the words of that first moment are dropped with it, so nothing is typed.
     private func upgradeToOpenHootTask() {
         guard dictating, let audio = captureAudio else { return }
-        clearCaptureProblem()
-        refreshProblem()
+        model.report(problem: nil)
         guard model.connected, !lacksSpeechModel(), !lacksAgent() else {
             cancelDictation()
             return
@@ -99,24 +98,23 @@ extension AppController {
         guard dictation.phase != .finishing else { return }
         guard !needsMicrophoneSettings(), !lacksSpeechModel(forDictation: true) else { return }
         guard model.connected else {
-            connectionProblem =
-                connectionProblem ?? AppText("还没连上核心，正在重试", "Connecting to the core. Retrying.")
-            return refreshProblem()
+            model.connectionProblem =
+                model.connectionProblem ?? AppText("还没连上核心，正在重试", "Connecting to the core. Retrying.")
+            return
         }
         if UserDefaults.standard.bool(forKey: AppPreferences.dictationSystemAudioKey),
             model.core.supportsSystemAudioDictation != true
         {
-            captureProblem = AppText(
-                "如需在语音输入时录制系统音频，请重新启动 OpenHoot", "Reopen OpenHoot to use system audio in dictation.")
-            return refreshProblem()
+            model.report(
+                problem: AppText("如需在语音输入时录制系统音频，请重新启动 OpenHoot", "Reopen OpenHoot to use system audio in dictation."))
+            return
         }
         sounds.play(.inputStart)
         dictationRecognitionTimeout = speechModels.dictation.liveTextSpeed == .finalOnly ? .seconds(120) : .seconds(15)
         dictation.begin()
         dictationAttempt = nil
         privateDictationID = nil
-        clearCaptureProblem()
-        refreshProblem()
+        model.report(problem: nil)
         startCapture(dictation: true, origin: origin)
     }
 
