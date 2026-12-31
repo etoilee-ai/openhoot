@@ -29,7 +29,13 @@ The app verifies and activates speech before starting optional polish. A failed 
 
 ## Home
 
-[Finish setting up](../../../packages/desktop/src/OpenHootViews/HomeSetupCard.swift) lists two items in order: the speech model and the permissions. For a missing speech model, the row offers only **Download**. OpenHoot uses the recommendation for the confirmed dictation language. The same row shows progress during installation, **Use** for a cached model or **Retry** after a failed download. If the saved selection is unavailable or settings cannot be read, **View settings** opens **Dictation** for repair. If a permission is revoked after setup, Home offers to restore access or reopen the app. Missing screen recording access keeps Voice Assistant setup incomplete until the grant takes effect. Microphone-only dictation remains available. The AI subscription is optional. Until one is connected, the Voice Assistant card offers **Connect**, **Sign in** or **Retry** in place of its shortcut. The line beside the title says how to dictate. The button opens the selection or sign-in dialog, and pressing the shortcut says what to connect. A missing subscription, optional polish and usage sharing never count as missing. Dictation does not require an agent. The Voice Assistant shortcut also checks the selected task model and both agent roles.
+[Finish setting up](../../../packages/desktop/src/OpenHootViews/HomeSetupCard.swift) lists three steps. Only the first two count toward the number remaining.
+
+1. **Speech model** offers only **Download** for a missing model. OpenHoot uses the recommendation for the confirmed dictation language. The same row shows progress during installation, **Use** for a cached model or **Retry** after a failed download. If the saved selection is unavailable or settings cannot be read, **View settings** opens **Dictation** for repair.
+2. **Permissions** offers to restore access or reopen the app. Missing screen recording access keeps Voice Assistant setup incomplete until the grant takes effect. Microphone-only dictation remains available.
+3. **AI subscription (optional)** offers **Connect**, **Sign in** or **Retry**. **Skip** leaves model downloads and permissions alone. Home remembers both **Skip** and the first-launch **Set up later** choice across restarts. A connected subscription takes precedence over a previous skip.
+
+Dictation works without an AI subscription, even before choosing **Skip**. Once the user skips or closes the checklist, the Voice Assistant card offers any necessary connection action in place of its shortcut. The shortcut checks the selected task model and both agent roles. Optional polish and usage sharing never count as missing.
 
 ![Home without an AI subscription. Dictation shows its shortcut and Voice Assistant offers Connect.](../../images/home-without-subscription.png)
 
@@ -37,7 +43,7 @@ The checklist replaces the idle stage when a setup item needs attention. Home wa
 
 If a shortcut needs a speech model, **Finish setting up** on the island opens the Home checklist. Home keeps model actions in the checklist and leaves the title clear. Once the model for that shortcut is available, the island drops the reminder, even if the window is closed or the reminder is still queued.
 
-When the last outstanding item becomes ready, **Got it** dismisses **All set**. OpenHoot remembers this choice across window closures and app restarts, separately from first-launch setup. A missing model, a failed check or a revoked permission still brings back the repair actions. After the repair, Home returns to the idle stage without asking for another acknowledgement.
+When the required steps finish on the first checklist, **Ready to dictate** lets the user connect or choose **Skip** to close the checklist. If the subscription is already connected or skipped, **Got it** dismisses **All set**. OpenHoot remembers the dismissal across window closures and app restarts. A missing model, a failed check or a revoked permission still brings back the repair actions. After the repair, Home returns to the idle stage without asking for another acknowledgement.
 
 Signing back in from Home preserves separate agents for intent detection and execution. Choosing a subscription explicitly sets both roles.
 

@@ -34,13 +34,17 @@ struct HomeOverview: View {
         VStack(alignment: .leading, spacing: 0) {
             if let setup = shownSetup {
                 HomeSetupCard(
-                    setup: setup, gesture: hotkey.openHootTaskGesture.text, act: act,
+                    setup: setup, tight: tight, gesture: hotkey.openHootTaskGesture.text, act: act,
+                    skipSubscription: {
+                        state.skipSubscription()
+                        if setup.complete { state.dismissSetupCompletion() }
+                    },
                     dismiss: state.dismissSetupCompletion
                 )
                 // Everywhere else the large title shows the numbers.
                 HomeStats(words: tally.words, openHootTasks: openHootTasks, savedMinutes: tally.savedMinutes)
-                    .padding(.top, MainTheme.pageBottom)
-                    .padding(.bottom, tight ? MainTheme.rowInset : MainTheme.sectionGap)
+                    .padding(.top, tight ? 10 : MainTheme.pageBottom)
+                    .padding(.bottom, tight ? 10 : MainTheme.sectionGap)
             }
             HStack(alignment: .top, spacing: tight ? MainTheme.controlGap : MainTheme.rowInset) {
                 HomeShortcutCard(
@@ -49,7 +53,7 @@ struct HomeOverview: View {
                 HomeShortcutCard(
                     hotkey: hotkey, use: .openHootTask, tight: tight,
                     unset: shownSetup?.taskUnset == true || hotkey.problem(for: .openHootTask) != nil,
-                    needs: setup?.assistantNeeds, act: act)
+                    needs: shownSetup?.canSkipSubscription == true ? nil : setup?.assistantNeeds, act: act)
             }
             .fixedSize(horizontal: false, vertical: true)
         }

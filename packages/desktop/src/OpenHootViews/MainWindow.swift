@@ -72,12 +72,19 @@ package final class MainWindowState {
     /// The sentence a "view in record" link last revealed; cleared after it has been shown.
     package var highlightedSource: SentenceRef?
 
-    /// Only the “All set” acknowledgement is optional. Outstanding setup actions always appear.
+    /// Skipping the subscription never dismisses a missing model or permission.
     private let defaults: UserDefaults
     private(set) var setupCompletionPending = false
+    private(set) var subscriptionSkipped: Bool
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        subscriptionSkipped = defaults.bool(forKey: AppPreferences.subscriptionSkippedKey)
+    }
+
+    func skipSubscription() {
+        defaults.set(true, forKey: AppPreferences.subscriptionSkippedKey)
+        subscriptionSkipped = true
     }
 
     func noteSetupRequirement() {

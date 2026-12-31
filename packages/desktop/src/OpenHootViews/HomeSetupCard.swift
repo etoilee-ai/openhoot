@@ -2,15 +2,14 @@ import OpenHootInterface
 import OpenHootPresentation
 import SwiftUI
 
-/// Home's 「完成设置」 (docs/design/desktop/onboarding.md, owner 2026-12-06): the speech model and
-/// the permissions, one line each under the page's title. The optional AI subscription is offered on
-/// Voice Assistant's own card instead. Home shows the completion message until the first
-/// acknowledgement.
+/// The optional third step can be skipped even while a model is downloading.
 struct HomeSetupCard: View {
     let setup: HomeSetup
+    let tight: Bool
     /// How a voice task starts, for the line once everything is set up.
     let gesture: String
     let act: (HomeSetup.Action) -> Void
+    let skipSubscription: () -> Void
     let dismiss: () -> Void
 
     var body: some View {
@@ -18,7 +17,7 @@ struct HomeSetupCard: View {
             ForEach(Array(setup.items.enumerated()), id: \.offset) { index, item in
                 row(item, primary: index == setup.items.firstIndex { $0.action != nil })
             }
-            if setup.complete { completion }
+            if setup.complete && !setup.canSkipSubscription { completion }
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(L10n.text("完成设置", "Finish setting up"))
@@ -27,7 +26,7 @@ struct HomeSetupCard: View {
     private var completion: some View {
         HStack(spacing: 20) {
             Text(
-                setup.assistantNeeds == nil
+                setup.subscription.done
                     ? L10n.text("\(gesture)，说一件要做的事。", "\(gesture) and say what to do.")
                     : HomeSetup.dictationHint
             )
@@ -37,7 +36,7 @@ struct HomeSetupCard: View {
                 .buttonStyle(MainButtonStyle(primary: true, large: true))
                 .accessibilityIdentifier("home.setup.dismiss")
         }
-        .padding(.top, 20)
+        .padding(.top, tight ? MainTheme.controlGap : 20)
     }
 
     /// Only the first item that can be acted on has the filled button.
@@ -51,6 +50,12 @@ struct HomeSetupCard: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            if item == setup.subscription && setup.canSkipSubscription {
+                Button(L10n.text("跳过", "Skip"), action: skipSubscription)
+                    .buttonStyle(MainButtonStyle(large: true)).fixedSize()
+                    .accessibilityLabel(L10n.text("跳过 AI 订阅", "Skip AI subscription"))
+                    .accessibilityIdentifier("home.setup.skipSubscription")
+            }
             if let action = item.action, let title = item.actionTitle {
                 Button(title) { act(action) }.buttonStyle(MainButtonStyle(primary: primary, large: true))
                     .fixedSize()
@@ -58,7 +63,7 @@ struct HomeSetupCard: View {
                     .accessibilityIdentifier(action.identifier)
             }
         }
-        .padding(.vertical, MainTheme.rowInset).frame(minHeight: 80)
+        .padding(.vertical, tight ? 6 : MainTheme.rowInset).frame(minHeight: tight ? 56 : 80)
         .overlay(alignment: .bottom) {
             Rectangle().fill(MainTheme.line).frame(height: 1).accessibilityHidden(true)
         }
@@ -98,6 +103,10 @@ struct SetupNode: View {
                     .foregroundStyle(MainTheme.side)
             case .todo:
                 Circle().strokeBorder(MainTheme.strongLine, lineWidth: 2)
+            case .skipped:
+                Circle().strokeBorder(MainTheme.strongLine, lineWidth: 2)
+                Image(systemName: "minus").font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(MainTheme.muted)
             case .busy(let fraction):
                 Circle().fill(MainTheme.panel)
                 Circle().inset(by: 1.3).stroke(MainTheme.strongLine, lineWidth: 2.6)

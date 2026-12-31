@@ -157,7 +157,7 @@ final class OnboardingViewTests: XCTestCase {
             flow: flow, model: readyModel(), hotkey: HotkeyMonitor(defaults: defaults), meter: LevelMeter(),
             permissions: permissions, speechModels: models,
             agents: InstalledAgents(home: home, application: { _ in nil }),
-            send: { _ in XCTFail() }, choose: { _ in XCTFail() }, finish: { XCTFail() }
+            send: { _ in XCTFail() }, choose: { _ in XCTFail() }, finish: { _ in XCTFail() }
         )
         .environment(\.forceReduceMotion, true).environment(\.accessibilityEnabled, true)
         let host = NSHostingView(rootView: view)
@@ -333,7 +333,11 @@ final class OnboardingViewTests: XCTestCase {
                 guard deferringSignIn, case .executorCancel(.codex) = $0 else { return XCTFail("Unexpected request") }
                 cancelled = true
             },
-            choose: { selected.append($0) }, finish: { completed += 1 }
+            choose: { selected.append($0) },
+            finish: { deferred in
+                XCTAssertEqual(deferred, deferringSignIn)
+                completed += 1
+            }
         )
         .environment(sharing)
         .environment(\.forceReduceMotion, true).environment(\.accessibilityEnabled, true)
@@ -559,7 +563,11 @@ final class OnboardingViewTests: XCTestCase {
                 }
                 checks += 1
             },
-            choose: { _ in XCTFail("Deferring setup must keep the current agent") }, finish: { completed += 1 }
+            choose: { _ in XCTFail("Deferring setup must keep the current agent") },
+            finish: { deferred in
+                XCTAssertTrue(deferred)
+                completed += 1
+            }
         )
         .font(.system(size: 14)).foregroundStyle(MainTheme.text).background(MainTheme.side)
         .environment(sharing)
@@ -780,11 +788,13 @@ final class OnboardingViewTests: XCTestCase {
         let hotkey = HotkeyMonitor(defaults: defaults)
         let tally = OpenHootInputTally(defaults: defaults)
         var requests: [HomeSetup.Action] = []
-        let missing = HomeSetup(
-            model: .missing, taskModelReady: false,
-            missing: [PermissionKind.microphone.title], screenRecordingMissing: true,
-            snapshot: .init(preferred: .codex, executors: [.init(id: .codex, state: .missing)]),
-            intent: .codex)
+        func missing() -> HomeSetup {
+            HomeSetup(
+                model: .missing, taskModelReady: false,
+                missing: [PermissionKind.microphone.title], screenRecordingMissing: true,
+                snapshot: .init(preferred: .codex, executors: [.init(id: .codex, state: .missing)]),
+                intent: .codex, subscriptionSkipped: state.subscriptionSkipped)
+        }
         func granted(_ model: HomeSetup.Model) -> HomeSetup {
             HomeSetup(model: model, taskModelReady: true, missing: [], snapshot: Self.ready, intent: .codex)
         }
@@ -797,7 +807,7 @@ final class OnboardingViewTests: XCTestCase {
             .background(MainTheme.panel).environment(\.colorScheme, .light)
             .environment(\.accessibilityEnabled, true)
         }
-        let host = NSHostingView(rootView: home(missing))
+        let host = NSHostingView(rootView: home(missing()))
         let window = NSWindow(
             contentRect: NSRect(origin: .zero, size: host.fittingSize), styleMask: [.titled],
             backing: .buffered, defer: false)
@@ -814,8 +824,22 @@ final class OnboardingViewTests: XCTestCase {
             XCTAssertEqual(action.accessibilityPerformPress?(), true)
         }
         XCTAssertEqual(requests, [.startModel, .allowPermissions, .connect])
+        let subscription = try XCTUnwrap(accessibilityNode("home.setup.subscription", in: host))
+        let connect = try XCTUnwrap(missing().subscription.actionTitle)
+        XCTAssertEqual(subscription.accessibilityLabel?(), "\(missing().subscription.title) · \(connect)")
+        let skip = try XCTUnwrap(accessibilityNode("home.setup.skipSubscription", in: host))
+        XCTAssertEqual(skip.accessibilityPerformPress?(), true)
+        XCTAssertTrue(state.subscriptionSkipped)
+        XCTAssertTrue(state.setupCompletionPending)
+        XCTAssertEqual(requests, [.startModel, .allowPermissions, .connect])
+        host.rootView = home(missing())
+        try await waitForLayout(in: host) { accessibilityNode("home.setup.skipSubscription", in: host) == nil }
+        XCTAssertNotNil(accessibilityNode("home.setup.models", in: host))
+        let assistant = try XCTUnwrap(accessibilityNode("home.setup.subscription", in: host))
+        XCTAssertEqual(assistant.accessibilityLabel?(), L10n.text("语音助手 · 连接", "Voice Assistant · Connect"))
         host.rootView = home(granted(.ready))
         try await waitForLayout(in: host) { accessibilityNode("home.setup.dismiss", in: host) != nil }
+        XCTAssertNil(accessibilityNode("home.setup.skipSubscription", in: host))
         let dismiss = try XCTUnwrap(accessibilityNode("home.setup.dismiss", in: host))
         XCTAssertEqual(dismiss.accessibilityPerformPress?(), true)
         try await waitForLayout(in: host) { accessibilityNode("home.setup.dismiss", in: host) == nil }
@@ -831,11 +855,44 @@ final class OnboardingViewTests: XCTestCase {
             XCTAssertNil(accessibilityNode("home.setup.models", in: reopened))
             XCTAssertNil(accessibilityNode("home.setup.dismiss", in: reopened))
         }
-        reopened.rootView = home(missing)
+        reopened.rootView = home(missing())
         try await waitForLayout(in: reopened) { accessibilityNode("home.setup.permissions", in: reopened) != nil }
         reopened.rootView = home(granted(.ready))
         try await waitForLayout(in: reopened) { accessibilityNode("home.setup.permissions", in: reopened) == nil }
         XCTAssertNil(accessibilityNode("home.setup.dismiss", in: reopened))
+    }
+
+    func testSkippingTheLastOptionalStepLeavesDictationReady() async throws {
+        let suite = "openhoot.skip.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let state = MainWindowState(defaults: defaults)
+        state.noteSetupRequirement()
+        let setup = HomeSetup(
+            model: .ready, taskModelReady: true, missing: [],
+            snapshot: .init(preferred: .codex, executors: [.init(id: .codex, state: .missing)]), intent: .codex)
+        let home = HomeOverview(
+            hotkey: HotkeyMonitor(defaults: defaults), tally: OpenHootInputTally(defaults: defaults),
+            openHootTasks: 0, setup: setup, state: state, act: { _ in XCTFail("Skip must not start sign-in") }
+        )
+        .frame(width: 736).environment(\.accessibilityEnabled, true)
+        let host = NSHostingView(rootView: home)
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: host.fittingSize), styleMask: [.titled],
+            backing: .buffered, defer: false)
+        window.contentView = host
+        defer { window.contentView = nil }
+        let id = "home.setup.skipSubscription"
+        try await waitForLayout(in: host) { accessibilityNode(id, in: host) != nil }
+        XCTAssertNil(accessibilityNode("home.setup.dismiss", in: host))
+        XCTAssertFalse(setup.inputUnset)
+        let skip = try XCTUnwrap(accessibilityNode(id, in: host))
+        XCTAssertEqual(skip.accessibilityPerformPress?(), true)
+        try await waitForLayout(in: host) { accessibilityNode(id, in: host) == nil }
+        XCTAssertFalse(state.setupCompletionPending)
+        XCTAssertTrue(MainWindowState(defaults: defaults).subscriptionSkipped)
+        let connect = try XCTUnwrap(accessibilityNode("home.setup.subscription", in: host))
+        XCTAssertEqual(connect.accessibilityLabel?(), L10n.text("语音助手 · 连接", "Voice Assistant · Connect"))
     }
 
     func testEachScriptedDemoFitsTheAvailableHeight() throws {

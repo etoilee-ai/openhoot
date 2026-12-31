@@ -2,12 +2,11 @@ import Foundation
 import OpenHootContracts
 import OpenHootInterface
 
-/// Home's 「完成设置」 (docs/design/desktop/onboarding.md): the speech model and the permissions, each
-/// done or what is left of it. The AI subscription is optional and only Voice Assistant needs it.
+/// Home lists speech, permissions and an optional subscription for Voice Assistant.
 package struct HomeSetup: Equatable {
     /// The node beside an item.
     package enum Mark: Equatable {
-        case done, todo
+        case done, todo, skipped
         /// Under way; the ring fills with the fraction done (0–1), when known.
         case busy(Double?)
         case problem
@@ -41,6 +40,8 @@ package struct HomeSetup: Equatable {
     package let model: Item
     package let permissions: Item
     package let subscription: Item
+    /// Keep the actual sign-in or repair action available on Voice Assistant after a skip.
+    package let assistantNeeds: Item?
     private let taskModelReady: Bool
     private let checkingSpeech: Bool
     private let dictationPermissionsGranted: Bool
@@ -48,7 +49,7 @@ package struct HomeSetup: Equatable {
     package init(
         model: Model, taskModelReady: Bool, missing: [String],
         screenRecordingMissing: Bool = false, reopen: Bool = false,
-        snapshot: ExecutorsSnapshot?, intent: ExecutorsSnapshot.ID?
+        snapshot: ExecutorsSnapshot?, intent: ExecutorsSnapshot.ID?, subscriptionSkipped: Bool = false
     ) {
         self.model = Self.speech(model, taskModelReady: taskModelReady)
         self.taskModelReady = taskModelReady
@@ -57,17 +58,23 @@ package struct HomeSetup: Equatable {
         dictationReady = model == .ready
         dictationPermissionsGranted = missing.isEmpty
         permissions = Self.permissions(missing: missing, screenRecordingMissing: screenRecordingMissing, reopen: reopen)
-        subscription = Self.agent(snapshot, intent: intent)
+        let agent = Self.agent(snapshot, intent: intent)
+        assistantNeeds = agent.action == nil ? nil : agent
+        if subscriptionSkipped && !agent.done {
+            subscription = Item(
+                title: agent.title, status: L10n.text("已跳过，可随时在语音助手中连接", "Skipped. Connect later in Voice Assistant."),
+                mark: .skipped, action: nil, actionTitle: nil)
+        } else {
+            subscription = agent
+        }
     }
 
-    package var items: [Item] { [model, permissions] }
-    package var remaining: Int { items.filter { !$0.done }.count }
+    package var items: [Item] { [model, permissions, subscription] }
+    /// Only required steps count or reopen setup.
+    package var remaining: Int { [model, permissions].filter { !$0.done }.count }
     package var complete: Bool { remaining == 0 }
-    private var checkingSubscription: Bool { subscription.mark == .busy(nil) && subscription.action == nil }
+    package var canSkipSubscription: Bool { !subscription.done && subscription.mark != .skipped }
     package var onlyChecking: Bool { permissions.done && taskModelReady && checkingSpeech }
-    /// The subscription while Voice Assistant cannot run without attention to it. A routine check is
-    /// not reported, so nothing changes for a moment at launch.
-    package var assistantNeeds: Item? { subscription.done || checkingSubscription ? nil : subscription }
     package var inputUnset: Bool { !dictationReady || !dictationPermissionsGranted }
     package var taskUnset: Bool {
         !taskModelReady || !permissions.done || assistantNeeds != nil
@@ -149,7 +156,7 @@ package struct HomeSetup: Equatable {
 
     /// Use the same readiness rule as task capture, including a saved agent before its first check.
     private static func agent(_ snapshot: ExecutorsSnapshot?, intent: ExecutorsSnapshot.ID?) -> Item {
-        let title = L10n.text("AI 订阅", "AI subscription")
+        let title = L10n.text("AI 订阅（可选）", "AI subscription (optional)")
         let checking = Item(
             title: title, status: L10n.text("正在检查", "Checking"),
             mark: .busy(nil), action: nil, actionTitle: nil)
@@ -181,7 +188,7 @@ package struct HomeSetup: Equatable {
                 mark: .problem, action: .connect, actionTitle: L10n.text("重试", "Retry"))
         }
         return Item(
-            title: title, status: L10n.text("连接 Claude 或 ChatGPT 后可用", "Connect Claude or ChatGPT to use it"),
+            title: title, status: L10n.text("连接 Claude 或 ChatGPT 即可使用语音助手", "Voice Assistant needs Claude or ChatGPT"),
             mark: .todo, action: .connect, actionTitle: L10n.text("连接", "Connect"))
     }
 }

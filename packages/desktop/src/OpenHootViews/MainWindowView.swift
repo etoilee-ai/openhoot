@@ -84,7 +84,10 @@ package struct MainWindowView: View {
                     flow: onboarding, model: model, hotkey: hotkey, meter: meter, permissions: permissions,
                     speechModels: speechModels, agents: agents, send: send,
                     choose: chooseAgent,
-                    finish: finishOnboarding)
+                    finish: { deferred in
+                        if deferred { state.skipSubscription() }
+                        finishOnboarding()
+                    })
             } else {
                 mainLayout
             }
@@ -321,7 +324,13 @@ package struct MainWindowView: View {
                 }
             }
         } else if let setup = shownSetup {
-            Text(setup.complete ? L10n.text("都设置好了", "All set") : L10n.text("完成设置", "Finish setting up"))
+            if !setup.complete {
+                Text(L10n.text("完成设置", "Finish setting up"))
+            } else if setup.canSkipSubscription {
+                Text(L10n.text("可以开始听写了", "Ready to dictate"))
+            } else {
+                Text(L10n.text("都设置好了", "All set"))
+            }
         } else if openHootInputTally.words > 0 {
             HomeWords(words: openHootInputTally.words, compact: compactStage)
         } else {
@@ -507,7 +516,8 @@ package struct MainWindowView: View {
             missing: PermissionKind.requiredForDictation.filter { permissions.status($0) != .granted }.map(\.title),
             screenRecordingMissing: permissions.status(.screenRecording) != .granted,
             reopen: permissions.awaitingReopen.contains(.screenRecording),
-            snapshot: model.currentExecutors, intent: intentModels.agent)
+            snapshot: model.currentExecutors, intent: intentModels.agent,
+            subscriptionSkipped: state.subscriptionSkipped)
     }
 
     private func setupAction(_ action: HomeSetup.Action) {
@@ -555,7 +565,7 @@ package struct MainWindowView: View {
         }
     }
 
-    /// The subscription spoken tasks use, as Home's 「完成设置」 counts it.
+    /// The subscription spoken tasks use.
     private var subscriptionInUse: ExecutorsSnapshot.ID? {
         intentModels.agent ?? model.currentExecutors?.preferred
     }

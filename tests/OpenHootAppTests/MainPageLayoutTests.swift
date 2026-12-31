@@ -68,6 +68,15 @@ import XCTest
     }
 
     func testHomeKeepsSpeechModelRecoveryInTheSetupCard() async throws {
+        try await checkSpeechRecovery(skipSubscription: false)
+    }
+
+    func testCompactHomeWithOptionalSubscription() async throws {
+        guard ProcessInfo.processInfo.environment["OPENHOOT_VIEW_PREVIEW_DIR"] != nil else { return }
+        try await checkSpeechRecovery(skipSubscription: true)
+    }
+
+    private func checkSpeechRecovery(skipSubscription: Bool) async throws {
         let suite = "home-recovery-\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         let home = FileManager.default.temporaryDirectory.appending(path: suite, directoryHint: .isDirectory)
@@ -83,6 +92,9 @@ import XCTest
         let models = TranscriptionModels(library: library, session: session)
         let notice = try XCTUnwrap(models.captureNotice(forDictation: true))
         let overlay = connectedOverlay()
+        if skipSubscription {
+            overlay.apply(.executors(.init(preferred: .codex, executors: [.init(id: .codex, state: .missing)])))
+        }
         var openedHome = false
         overlay.reportHomeSetup(
             problem: { [weak models] in models?.captureNotice(forDictation: true)?.message },
@@ -93,8 +105,10 @@ import XCTest
         overlay.click()
         XCTAssertTrue(openedHome)
         let meetings = MeetingFixture(home: home, openHub: false)
+        let size = skipSubscription ? MainWindowPlacement.minimum : CGSize(width: 1040, height: 720)
+        let state = MainWindowState(defaults: defaults)
         let (window, host) = try pageHost(
-            size: CGSize(width: 1040, height: 720), defaults: defaults, state: MainWindowState(defaults: defaults),
+            size: size, defaults: defaults, state: state,
             overlay: overlay, models: models, meetings: meetings, history: OpenHootInputHistory(),
             dictionary: DictionaryModel(dictionary: ProofreadingDictionary()))
         defer { window.contentView = nil }
@@ -102,8 +116,15 @@ import XCTest
         try await waitForLayout(in: host) { element(heading, setupAction.label, in: host) != nil }
         XCTAssertNil(button(notice.action.text, in: host))
         XCTAssertNil(button(setupAction.label, in: host))
-        if ProcessInfo.processInfo.environment["OPENHOOT_VIEW_PREVIEW_DIR"] != nil {
-            try renderPreview("home-model-missing", in: host)
+        let previews = ProcessInfo.processInfo.environment["OPENHOOT_VIEW_PREVIEW_DIR"] != nil
+        if previews {
+            try renderPreview(skipSubscription ? "home-subscription-optional" : "home-model-missing", in: host)
+        }
+        if skipSubscription {
+            state.skipSubscription()
+            host.layoutSubtreeIfNeeded()
+            XCTAssertNotNil(element(heading, setupAction.label, in: host))
+            try renderPreview("home-speech-still-needed", in: host)
         }
 
         // Restore the local model without making another capture attempt to clear the earlier notice.
@@ -119,8 +140,8 @@ import XCTest
         XCTAssertNil(overlay.toast)
         XCTAssertNil(button(notice.action.text, in: host))
         XCTAssertNil(button(setupAction.label, in: host))
-        if ProcessInfo.processInfo.environment["OPENHOOT_VIEW_PREVIEW_DIR"] != nil {
-            try renderPreview("home-model-restored", in: host)
+        if previews {
+            try renderPreview(skipSubscription ? "home-subscription-skipped" : "home-model-restored", in: host)
         }
 
         let settings = AppText("打开系统设置", "Open System Settings")
