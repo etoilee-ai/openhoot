@@ -2,7 +2,7 @@
 
 ## Report a vulnerability
 
-Email [contact@openhoot.ai](mailto:contact@openhoot.ai?subject=OpenHoot%20security), the [published maintainer address](packages/website/components/legal/legal-info.ts), with the subject **OpenHoot security**. Please keep vulnerabilities out of public issues, pull requests and discussions.
+Email [contact@openhoot.ai](mailto:contact@openhoot.ai?subject=OpenHoot%20security) with the subject **OpenHoot security**. Please keep vulnerabilities out of public issues, pull requests and discussions.
 
 Include the following details when available.
 

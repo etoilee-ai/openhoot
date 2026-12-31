@@ -12,9 +12,9 @@ tag (stable). `scripts/release/plan.sh` emits the shared architecture plan. See 
 | Pull request | Release metadata, source and release contracts, and checks selected by changed files | none |
 | Push to main | All fast Swift suites on arm64, real helper protocol, App build and relocation | none in Checks; App paths also start a preview Release |
 | Push tag | no workflow triggered | none |
-| Manual Checks (specified commit) | All fast suites, helper protocol, App build and relocation on arm64, website and lint | none |
-| Release: preview (merge to main touching App paths, or manual) | All fast arm64 checks and website tests | arm64; a merge preview updates the dev feed without a GitHub Release |
-| Release: stable (manual, or daily promotion of a preview tag) | All fast arm64 checks and website tests; x64 packaged-helper protocol and relocation | both architectures |
+| Manual Checks (specified commit) | All fast suites, helper protocol, App build and relocation on arm64 and lint | none |
+| Release: preview (merge to main touching App paths, or manual) | All fast arm64 checks and lint | arm64; a merge preview updates the dev feed without a GitHub Release |
+| Release: stable (manual, or daily promotion of a preview tag) | All fast arm64 checks and lint; x64 packaged-helper protocol and relocation | both architectures |
 | Promote stable (daily 10:00 UTC, or manual) | none; read-only selection | dispatches Release on the chosen preview tag |
 
 ## Pull request checks
@@ -22,22 +22,19 @@ tag (stable). `scripts/release/plan.sh` emits the shared architecture plan. See 
 Every PR reports the three required checks. `Release metadata` plans the build and runs
 [`check-scope.sh`](../../scripts/ci/check-scope.sh). `Source and release contracts` tests the CI and
 release scripts. `macOS App (arm64)` verifies that every selected job passed and that only jobs
-excluded by the plan were skipped. This includes website and lint results when selected.
+excluded by the plan were skipped.
 
 | Changed files | Additional jobs |
 | --- | --- |
 | Guides, documentation images, root and package READMEs, issue and PR templates, [verification skill instructions](../../.agents/skills/verify-openhoot/SKILL.md) | None |
-| Website or website tests only | Website and web lint |
-| Native app, helper, connectors, Swift tests or [verification scripts](../../scripts/verify/) only | Mac tests, arm64 packaging and lint |
-| Shared fixtures, workspace configuration, CI or unknown paths | Both platforms and lint |
+| All other changes | Mac tests, arm64 packaging and lint |
 
-The selector compares the PR merge commit with its first parent. It checks both ends of a move
-and combines the jobs for all changed files. Source file extensions can also select the other
-platform's checks, such as a shell script inside the website package. A missing base fails the plan.
-Main pushes, manual Checks and Release always run Mac and website checks.
+The selector compares the PR merge commit with its first parent and checks both ends of a move.
+Source files still trigger checks inside documentation and template directories. A missing base
+fails the plan. Main pushes, manual Checks and Release always run Mac checks and lint.
 
-The Linux website job installs locked dependencies, runs web lint, checks types, builds the
-public site and runs the website tests.
+The Linux lint job installs locked dependencies for the JavaScript tools and tests. It also
+checks shell scripts, native bridge code and Swift formatting.
 `bash scripts/check.sh contracts` tests the release workflows with Bash, Git and jq.
 On macOS, `bash scripts/check.sh native` checks module boundaries, pinned assets, build metadata,
 Swift suites, the real helper protocol and offline tests of the distribution scripts.
@@ -80,7 +77,7 @@ and current head commit. For a fork, it compares the two exact commits and check
 paths of each rename against the [selector on main](../../scripts/ci/check-scope.sh). An
 incomplete [comparison](https://docs.github.com/en/rest/commits/commits#compare-two-commits)
 (including changes to more than 300 files) requires maintainer review. Ordinary source,
-unit tests, documentation and website changes can use the fork's automatic results.
+unit tests and documentation changes can use the fork's automatic results.
 
 If the comparison is incomplete or the fork changes a workflow, build script, dependency
 manifest, lockfile, test selector, package verification tool or another file outside that
@@ -91,8 +88,8 @@ full verification. [Run Checks manually](#manual-verification) on the replacemen
 using the approved commit's full SHA and wait for the run to pass before merging.
 
 For eligible forks, the script compares the Checks workflow file at the approved commit
-with the copy on trusted main before reading any job results. Selected website tests
-must pass. Mac changes require a successful full-suite step naming the approved head
+with the copy on trusted main before reading any job results. Mac changes require
+successful lint checks, a full-suite step naming the approved head
 commit and successful arm64 build and relocation steps in that same run. The script
 checks the PR revision, base and approval again before accepting the results. It never
 dispatches a workflow on the fork.
@@ -171,7 +168,7 @@ Cached paths are explicit:
 
 Nothing under the packaged App, signed assets, signing state/receipts, keychains, personal configuration
 or general HOME is cached. Cache data is readable by PRs: it must never contain credentials. The native
-build and all website checks complete before loading signing credentials.
+build and lint checks complete before loading signing credentials.
 
 Keys contain the actual OS/architecture, hash of actual Swift/SDK paths and versions + host OS version and checkout path, and
 Package.swift / Package.resolved hashes. The root package has its own dependency hash. Build keys end in the

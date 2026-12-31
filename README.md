@@ -150,7 +150,7 @@ The website counts visits and download requests without analytics cookies.
 
 ## Development
 
-[Build the Mac app](BUILD.md) or run it with `pnpm dev`. The [website](packages/website/README.md#local-development) runs separately with `pnpm dev:website`. Its [demo](docs/design/homepage.md) uses scripted examples.
+[Build the Mac app](BUILD.md) or run it with `pnpm dev`. The [public demo](https://openhoot.ai/#demo) uses scripted examples.
 
 - Find the code in the [workspace map](docs/architecture/system.md#workspace-layout) and [documentation index](docs/README.md).
 - Before [contributing](CONTRIBUTING.md), run [focused checks](CONTRIBUTING.md#run-focused-checks) and relevant [manual tests](docs/guides/validation.md).

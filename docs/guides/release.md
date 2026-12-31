@@ -19,7 +19,7 @@ Pull requests and tag pushes cannot publish a release. The `push.paths` filter m
 `RELEASE_APP_PATHS` in [metadata.sh](../../scripts/release/metadata.sh). It covers the shared [brand assets](../../assets/brand/), the core,
 connectors and desktop packages except their top-level READMEs, `LICENSE`, the Swift package manifest and lockfile,
 `scripts/build.sh`, `scripts/release.sh`, `scripts/lib/`, `scripts/release/` and the Release workflow itself.
-Website files, guides under `docs/`, package READMEs and files under `tests/` do not trigger
+Guides under `docs/`, package READMEs and files under `tests/` do not trigger
 a preview or count as app changes for stable promotion.
 
 Stable uses `AppIcon-Stable.icns`. Preview and local builds use `AppIcon-Preview.icns` with the
@@ -141,7 +141,7 @@ without importing old tags. Keep every new reservation, including failed release
 1. Verify the trigger, checked-out commit and ancestry on `main`. For a promotion, fetch the original
    annotated tag again and confirm it records a preview for this source. Reserve a schema 2 build
    with `trigger` and, for promotions, `promoted_from`.
-2. Run [Checks](ci.md) in the same workflow run. Source and release contracts, the website,
+2. Run [Checks](ci.md) in the same workflow run. Source and release contracts, lint,
    native tests, the helper protocol and all planned package checks must pass.
 3. Recheck the source before loading credentials in `openhoot-release`. Download only this run's
    verified packages. Follow the [signing and notarization process](release-signing.md).

@@ -3,7 +3,7 @@
 .dev.vars
 .dev.vars.*
 !.dev.vars.example
-# Workspace dependencies and generated website output.
+# Workspace dependencies and generated output.
 node_modules/
 .build/
 build/
@@ -24,6 +24,7 @@ xcuserdata/
 .swiftpm/configuration/
 .swiftpm/xcode/package.xcworkspace/
 
+# Ignore generated files left in older checkouts.
 .next/
 .vercel/
 *.tsbuildinfo

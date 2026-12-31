@@ -30,7 +30,7 @@ swift_tests() {
   esac
 }
 native() {
-  # The native App still vendors a pinned browser asset; website uses pnpm dependencies.
+  # Verify the pinned browser asset bundled with the Mac app.
   local resource=packages/desktop/src/OpenHootPageRendering/Resources/tailwind-browser.js
   local expected=2d0753619d37bb4452761b874ffc6ae6429e9e051eb26f44c5ac83c7362fc7b1 actual bin core_build_info
   local suites=all

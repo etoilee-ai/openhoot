@@ -4,7 +4,7 @@ Read the [README and limitations](README.md), [contributing guide](CONTRIBUTING.
 
 ## Project boundaries
 
-- Use the [documentation index](docs/README.md) and [workspace map](docs/architecture/system.md#workspace-layout) to find the relevant package. Check documented behavior against the source. Follow the [website instructions](packages/website/AGENTS.md) for public site changes. Write docs in English with English UI labels and sample images. The app follows the system language by default.
+- Use the [documentation index](docs/README.md) and [workspace map](docs/architecture/system.md#workspace-layout) to find the relevant package. Check documented behavior against the source. Write docs in English with English UI labels and sample images. The app follows the system language by default.
 - One root [Swift package](Package.swift) builds the Mac app and its single backend. Build independently of Catch. Never import Catch modules or rely on a sibling checkout, Catch’s changelog or release process.
 - Respect [module and I/O boundaries](docs/architecture/system.md#boundaries). Declare direct dependencies and keep the [architecture check](scripts/checks/architecture.sh) current. Keep test doubles, fixtures and harnesses in `tests/` and out of production executables. Never seed personal data or add a product test mode.
 - Change app, helper and [protocol](docs/contracts/app-helper.md) together. Edit [policy.json](packages/core/src/OpenHootConfiguration/Resources/policy.json) directly and update parser and ledger tests. Surface errors, preserve the last known good data and document missing capabilities in [core behavior](docs/design/core/behavior.md) and their issues. Never invent fallback data.
@@ -23,7 +23,6 @@ Treat `~/.openhoot`, previous installations and their records as personal data. 
 - From the repository root, follow the [build guide](BUILD.md) and [focused checks](CONTRIBUTING.md#run-focused-checks). Check the change before committing. Avoid repeating full CI locally. Run `pnpm lint` for affected languages with the [pinned tools](CONTRIBUTING.md#lint-and-formatting). Format only changed files. Never add formatter runtime dependencies. Keep shell entry points compatible with macOS Bash 3.2.
 - Use `bash scripts/lib/swift.sh` for Swift Package Manager and `bash scripts/build.sh` for a local app. Keep native output under `output/` and update `Package.resolved` when dependencies change. Run `bash scripts/lib/swift.sh test --filter SuiteName`. The core and desktop package checks run the full native suite.
 - Keep automated UI tests offscreen. Verify visible windows manually. Report microphone, inference, UI and Gatekeeper checks separately. CI and Release skip [local-only tests](tests/local-only-tests.txt) and reject other Swift tests over one second. List tests that must wait. Never change production behavior to speed up a test.
-- For the website, run `pnpm --filter @openhoot/website check`, then `pnpm build:website`, then `node --test tests/website/*.test.mjs`. The tests start the built site.
 - Use no paid requests in offline checks. Report actual results and distinguish queued work from completed checks.
 
 ## Review and release

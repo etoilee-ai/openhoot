@@ -4,7 +4,7 @@
 
 Use [OpenHoot in PostHog US](https://us.posthog.com/project/740206/activity/live) (project `740206`) for both website and Mac events. Keep preview and stable builds in this same project and distinguish them by release channel. The project ID stays the same when its name changes.
 
-In the [project settings](https://us.posthog.com/project/740206/settings/project), verify the project number and US region. Set the project token as the sensitive Vercel production variable `OPENHOOT_POSTHOG_PROJECT_740206_TOKEN` for the website and redeploy. The [collector](../../packages/website/server/analytics.ts) ignores the earlier unscoped variable. Never put a personal API key in a deployment, browser or Mac app. No account system or analytics database is required.
+In the [project settings](https://us.posthog.com/project/740206/settings/project), verify the project number and US region. Never put a personal API key in a deployment, browser or Mac app. No account system or analytics database is required.
 
 ## Current events
 
@@ -45,7 +45,7 @@ Reports covering only events received after deployment can use the current names
 - A voice request and its tasks can report only under the consent active when the request began. A standalone retry uses the consent active at dispatch. Turning sharing off discards pending reports. A separate in-memory counter invalidates callbacks from earlier grants, even when the installation ID stays the same. The app sends only fixed outcome and failure categories. It excludes recordings, spoken words, task instructions, execution details, results, session IDs, screenshots, clipboard contents, file paths and logs.
 - The app matches the local exit marker to the session in which sharing was active, including the session in which sharing started. The session ID stays on the Mac.
 - No audio, text, screenshots, paths, logs or crash details are included. There is no offline upload queue or history import. An installed agent can use its own provider connection for requested tasks. See the [Privacy Policy](https://openhoot.ai/privacy).
-- The Mac and website tests share [sample events](../../tests/fixtures/usage-events.json) and intercept outgoing requests. After deployment, use the project's live activity view to verify a normal site visit and voluntary use of a release build. Check the channel and fields, then turn sharing off and verify that another dictation produces no event. Keep credentials and user content out of test reports.
+- Mac tests use [sample events](../../tests/fixtures/usage-events.json) and intercept outgoing requests. After deployment, use the project's live activity view to verify a normal site visit and voluntary use of a release build. Check the channel and fields, then turn sharing off and verify that another dictation produces no event. Keep credentials and user content out of test reports.
 
 ## How the app measures usage
 

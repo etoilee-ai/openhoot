@@ -40,7 +40,6 @@ Run commands from the repository root. Use the [Swift wrapper](scripts/lib/swift
 | App and helper protocol | Build with `bash scripts/lib/swift.sh build --product OpenHootCore`, then run `bash scripts/check.sh transport "$(bash scripts/lib/swift.sh build --show-bin-path)/OpenHootCore"`. |
 | Mac packaging | Run `OPENHOOT_SIGN_IDENTITY=- pnpm build:desktop`, then `pnpm check:package`. |
 | Release scripts | Install `jq`. Run `bash scripts/check.sh contracts` for release planning and publishing logic or `bash scripts/check.sh release` for offline signing and update tests. |
-| Website | Run `pnpm --filter @openhoot/website check`, `pnpm build:website`, then `node --test tests/website/*.test.mjs`. The tests start the built site. |
 
 Continuous integration (CI) [selects checks by changed file](docs/guides/ci.md#pull-request-checks) on each PR. Mac checks run affected fast Swift suites and skip [local-only tests](tests/local-only-tests.txt). Run relevant skipped tests locally. The desktop and core package `check` commands run the full native suite, so use a filter during development. Maintainers handle [final verification](docs/guides/ci.md#final-verification) before merging.
 
@@ -52,7 +51,7 @@ Run `pnpm lint` with the affected languages, for example `pnpm lint swift shell`
 
 | Scope | Tools |
 | --- | --- |
-| `web` | ESLint and Prettier, installed with the workspace |
+| `web` | ESLint and Prettier for JavaScript tools and tests, installed with the workspace |
 | `swift` | `swift format` from Swift 6.2.3 in CI. To format one file, run `swift format format --in-place path/to/File.swift`. |
 | `clang` | clang-format 19.1.7 for native bridge code |
 | `shell` | ShellCheck 0.11.0 and Bash syntax checks. Keep scripts compatible with macOS Bash 3.2. |
