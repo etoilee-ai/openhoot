@@ -219,13 +219,37 @@ struct AudioDraftSegmentsTests {
         #expect(AudioDraftSegments.revise("星期二开会，周二", previous: previous, with: edits) == nil)
     }
 
+    @Test func clippingContextInsideAWordPreservesEditsElsewhereInThePrefix() async throws {
+        let segments = AudioDraftSegments()
+        let audio = Data([1, 2, 3, 4])
+        // The 4096-character suffix would start with "port" inside "report".
+        let prefix = "report " + String(repeating: "a", count: 4075) + " Ship on Friday."
+        let raw = prefix + " Actually, Monday."
+        let generate: AudioDraftSegments.Generate = { request in
+            if !request.final { return .init(text: prefix) }
+            #expect(request.previous.count <= 4096)
+            #expect(!request.previous.hasPrefix("port"))
+            return .init(text: "", revisions: [.init(before: "Friday", after: "Monday")])
+        }
+        segments.stage(
+            .init(text: prefix, endSample: 1), audio: audio, terms: [], enabled: { true }, generate: generate)
+        segments.seal()
+        await segments.finish(audio: audio, raw: raw, terms: [], enabled: { true }, generate: generate)
+        let result = try #require(segments.snapshot(raw: raw))
+        #expect(result.complete)
+        #expect(result.text == prefix.replacingOccurrences(of: "Friday", with: "Monday"))
+    }
+
     @Test func aLatePrefixCannotRebaseAQuoteInsideAnotherToken() {
         let numbers = [AudioDraftOutput.Revision(before: "5.", after: "6.")]
-        for draft in ["Ship 15.", "Ship 15", "Ship 16."] {
+        for draft in ["Ship 15.", "Ship 15", "Ship 16.", "Ship 1.5.", "Ship 1.6.", "Ship 1,5.", "Ship 1,6."] {
             #expect(AudioDraftSegments.revise(draft, previous: "Ship 5.", with: numbers) == nil)
         }
         #expect(AudioDraftSegments.revise("Ship 15.", previous: "5.", with: numbers) == nil)
+        #expect(!AudioDraftOutput.hasWholeSuffix(".5.", in: "Ship 1.5."))
+        #expect(!AudioDraftOutput.hasWholeSuffix("500", in: "1,500"))
         #expect(AudioDraftSegments.revise("Send 5.", previous: "Ship 5.", with: numbers) == "Send 6.")
+        #expect(AudioDraftSegments.revise("发货。5.", previous: "Ship 5.", with: numbers) == "发货。6.")
         let words = [AudioDraftOutput.Revision(before: "Kit", after: "Tools")]
         #expect(AudioDraftSegments.revise("Use MapKit", previous: "Use Kit", with: words) == nil)
         #expect(AudioDraftSegments.revise("Use MyTools", previous: "Use Kit", with: words) == nil)
@@ -250,6 +274,10 @@ struct AudioDraftSegmentsTests {
             #expect(AudioDraftSegments.revise(draft, previous: original, with: edits) == expected)
         }
         #expect(AudioDraftSegments.revise("前文。\n\nLogitech 已经调整。", previous: original, with: edits) == nil)
+        let number = [AudioDraftOutput.Revision(before: "Ship five.", after: "Ship 1.56.")]
+        for ending in ["Ship 1.", "Ship 1.5."] {
+            #expect(AudioDraftSegments.revise("Intro\n" + ending, previous: "Ship five.", with: number) == nil)
+        }
     }
 
     @Test func resolvingRevisionsIsAtomicAndDoesNotChainReplacements() {

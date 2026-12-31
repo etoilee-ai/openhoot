@@ -56,7 +56,8 @@ final class AudioDraftSegments {
         let range = (audio.startIndex + start * 2)..<(audio.startIndex + next.endSample * 2)
         let request = Request(
             pcm: audio.subdata(in: range), raw: raw, terms: terms,
-            previous: String(assemble(previous).text.suffix(4096)), rawEnd: String(previous.suffix(48)), final: final)
+            previous: AudioDraftOutput.previousContext(assemble(previous).text),
+            rawEnd: String(previous.suffix(48)), final: final)
         let part = Part(next, previous: request.previous)
         parts.append(part)
         let index = parts.count
@@ -216,7 +217,8 @@ final class AudioDraftSegments {
             var line = draft[draft.index(after: boundary)...]
             if line.last == "。" || line.last == "." { line = line.dropLast() }
             let continuation = edit.after.drop(while: \.isNewline)
-            guard !line.isEmpty, continuation.hasPrefix(line), edit.before.last == "。" || edit.before.last == "."
+            guard !line.isEmpty, continuation.hasPrefix(line), edit.before.last == "。" || edit.before.last == ".",
+                !AudioDraftOutput.splitsNumber(continuation, at: continuation.dropFirst(line.count).startIndex)
             else { return nil }
             return String(draft[...boundary] + continuation)
         }

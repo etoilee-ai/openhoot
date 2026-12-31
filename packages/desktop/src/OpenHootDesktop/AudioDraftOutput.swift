@@ -80,12 +80,35 @@ struct AudioDraftOutput: Equatable, Sendable {
         return Self(text: separator + draft, revisions: revisions)
     }
 
-    /// A stale quote may still be a suffix inside a different name or number.
-    /// Use the same word boundaries for matching and for recognizing an applied edit.
+    /// Give the next turn a window that can still match the unchanged draft.
+    static func previousContext(_ text: String) -> String {
+        var start = text.suffix(4096).startIndex
+        while start < text.endIndex, !canStartSuffix(at: start, in: text) {
+            text.formIndex(after: &start)
+        }
+        return String(text[start...])
+    }
+
     static func hasWholeSuffix(_ suffix: String, in text: String) -> Bool {
         guard !suffix.isEmpty, let range = text.range(of: suffix, options: [.literal, .anchored, .backwards])
         else { return false }
-        return suffix.first?.isWhitespace == true || AstraDictationReview.isWholeSpan(range, in: text)
+        return canStartSuffix(at: range.lowerBound, in: text)
+    }
+
+    /// A stale quote may still be a suffix inside a different name or number.
+    private static func canStartSuffix(at start: String.Index, in text: String) -> Bool {
+        if start == text.startIndex || text[start].isWhitespace { return true }
+        return !splitsNumber(text[...], at: start) && AstraDictationReview.isWholeSpan(start..<text.endIndex, in: text)
+    }
+
+    /// Keep both sides of a decimal or grouping separator with the number.
+    static func splitsNumber(_ text: Substring, at start: String.Index) -> Bool {
+        guard start > text.startIndex, start < text.endIndex else { return false }
+        if text[start].isNumber && text[text.index(before: start)].isNumber { return true }
+        let separator = text[start].isNumber ? text.index(before: start) : start
+        return ".,．，٫٬".contains(text[separator]) && separator > text.startIndex
+            && text[text.index(before: separator)].isNumber
+            && text[text.index(after: separator)...].first?.isNumber == true
     }
 
     private static func validText(_ text: String) -> Bool {
