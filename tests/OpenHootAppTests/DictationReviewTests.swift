@@ -88,6 +88,27 @@ struct DictationReviewTests {
         #expect(scene.input.insertions == (scenario == "edit" ? 1 : 0))
     }
 
+    @Test(arguments: [true, false], [true, false])
+    func unchangedKeyboardDraftRequiresReadbackBeforeLearning(whole: Bool, delivered: Bool) async throws {
+        let scene = ReviewScene(text: delivered ? sample : "")
+        let review = DictationReviewController(surface: scene, copy: { _ in false })
+        defer { review.dismiss() }
+        var editor = scene.editor
+        editor.usesKeyboardVerification = true
+        editor.reviewOwnDraft = { true }
+        var statuses = [DictationReviewStatus]()
+        var kept = [String]()
+        review.begin(
+            id: "keyboard", original: sample, editor: editor,
+            astra: { whole ? .init(polishedText: sample) : .init(edits: []) },
+            status: { statuses.append($0) }, didKeep: { text, _ in kept.append(text) },
+            didChange: { _, _ in Issue.record("Unexpected edit") })
+        try await scene.wait { scene.onInput == nil }
+        #expect(statuses == [.checking, .astraUnchanged])
+        #expect(kept == (delivered ? [sample] : []))
+        #expect(scene.input.insertions == 0 && scene.strip == nil)
+    }
+
     @Test func keyboardVerificationStartsAutomaticallyAndOnlyUndoNeedsAClick() async throws {
         let scene = ReviewScene(text: sample)
         let review = DictationReviewController(surface: scene, copy: { _ in false }, previewPause: {})

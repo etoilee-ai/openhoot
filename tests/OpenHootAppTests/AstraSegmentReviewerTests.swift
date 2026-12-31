@@ -71,6 +71,8 @@ struct AstraSegmentReviewerTests {
         #expect(throws: Failure.invalid) { try AudioDraftOutput.parse(json, previous: "") }
         #expect(throws: Failure.invalid) { try AudioDraftOutput.parse(json, previous: "Ship next week.") }
         let continuation = #"{"text":"颜优化。","revisions":[{"before":"不同维度的美。","after":"不同维度的美"}]}"#
+        let changed = #"{"text":"","revisions":[{"before":"5.","after":"6."}]}"#
+        #expect(throws: Failure.invalid) { try AudioDraftOutput.parse(changed, previous: "Ship 16.") }
         let appended = try AudioDraftOutput.parse(continuation, previous: "做不同维度的美")
         #expect(appended == AudioDraftOutput(text: "颜优化。"))
         #expect(throws: Failure.invalid) {

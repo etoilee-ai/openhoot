@@ -219,6 +219,19 @@ struct AudioDraftSegmentsTests {
         #expect(AudioDraftSegments.revise("星期二开会，周二", previous: previous, with: edits) == nil)
     }
 
+    @Test func aLatePrefixCannotRebaseAQuoteInsideAnotherToken() {
+        let numbers = [AudioDraftOutput.Revision(before: "5.", after: "6.")]
+        for draft in ["Ship 15.", "Ship 15", "Ship 16."] {
+            #expect(AudioDraftSegments.revise(draft, previous: "Ship 5.", with: numbers) == nil)
+        }
+        #expect(AudioDraftSegments.revise("Ship 15.", previous: "5.", with: numbers) == nil)
+        #expect(AudioDraftSegments.revise("Send 5.", previous: "Ship 5.", with: numbers) == "Send 6.")
+        let words = [AudioDraftOutput.Revision(before: "Kit", after: "Tools")]
+        #expect(AudioDraftSegments.revise("Use MapKit", previous: "Use Kit", with: words) == nil)
+        #expect(AudioDraftSegments.revise("Use MyTools", previous: "Use Kit", with: words) == nil)
+        #expect(AudioDraftSegments.revise("试试Kit", previous: "Use Kit", with: words) == "试试Tools")
+    }
+
     @Test func continuationCanFinishAnIdentifierAfterAPendingPrefixDropsItsStop() {
         let edits = [AudioDraftOutput.Revision(before: "测试版 X。", after: "测试版 X2。")]
         let previous = "快百分之十。测试版 X。"

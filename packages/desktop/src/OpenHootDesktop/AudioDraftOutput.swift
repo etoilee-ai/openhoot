@@ -71,13 +71,21 @@ struct AudioDraftOutput: Equatable, Sendable {
             // A continuation can quote rawEnd after the earlier turn has already
             // made that exact correction. The new text still belongs to this turn.
             guard previous.range(of: before, options: .literal) != nil else {
-                if !after.isEmpty, previous.hasSuffix(after) { return nil }
+                if hasWholeSuffix(after, in: previous) { return nil }
                 throw Failure.invalid
             }
             return Revision(before: before, after: after)
         }
         let separator = String(text.prefix(while: \.isNewline).prefix(2))
         return Self(text: separator + draft, revisions: revisions)
+    }
+
+    /// A stale quote may still be a suffix inside a different name or number.
+    /// Use the same word boundaries for matching and for recognizing an applied edit.
+    static func hasWholeSuffix(_ suffix: String, in text: String) -> Bool {
+        guard !suffix.isEmpty, let range = text.range(of: suffix, options: [.literal, .anchored, .backwards])
+        else { return false }
+        return suffix.first?.isWhitespace == true || AstraDictationReview.isWholeSpan(range, in: text)
     }
 
     private static func validText(_ text: String) -> Bool {

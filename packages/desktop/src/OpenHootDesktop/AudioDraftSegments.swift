@@ -192,9 +192,9 @@ final class AudioDraftSegments {
             else { return nil }
             ranges.append((range, edit.after))
         }
-        if !draft.hasSuffix(text) {
+        if !AudioDraftOutput.hasWholeSuffix(text, in: draft) {
             // Only rebase a single end-of-draft replacement at the cut.
-            guard edits.count == 1, let edit = edits.first, !edit.before.isEmpty, text.hasSuffix(edit.before)
+            guard edits.count == 1, let edit = edits.first, AudioDraftOutput.hasWholeSuffix(edit.before, in: text)
             else { return nil }
             // A completed prefix can drop the ASR sentence stop when the next
             // segment continues a name or a clause. Still require the exact words
@@ -203,7 +203,7 @@ final class AudioDraftSegments {
             if !draft.hasSuffix(quote), quote.last == "。" || quote.last == "." {
                 quote.removeLast()
             }
-            if !quote.isEmpty, draft.hasSuffix(quote) {
+            if AudioDraftOutput.hasWholeSuffix(quote, in: draft) {
                 return (String(draft.dropLast(quote.count)) + edit.after)
                     .trimmingCharacters(in: .whitespacesAndNewlines)
             }
@@ -211,7 +211,7 @@ final class AudioDraftSegments {
             // already produced the entire new paragraph up to the cut, append
             // only its missing continuation. Never overwrite different words.
             guard !edit.after.isEmpty else { return nil }
-            if draft.hasSuffix(edit.after) { return draft }
+            if AudioDraftOutput.hasWholeSuffix(edit.after, in: draft) { return draft }
             guard let boundary = draft.lastIndex(where: \.isNewline) else { return nil }
             var line = draft[draft.index(after: boundary)...]
             if line.last == "。" || line.last == "." { line = line.dropLast() }

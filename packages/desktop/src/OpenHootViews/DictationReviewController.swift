@@ -110,12 +110,11 @@ package final class DictationReviewController {
             guard !Task.isCancelled, self?.id == id else { return }
             let result = await astra()
             guard !Task.isCancelled, self?.id == id else { return }
-            self?.receive(result, original: original)
+            await self?.receive(result, original: original)
         }
     }
 
-    private func receive(_ result: DictationTranscript.AstraReview, original: String) {
-        action = nil
+    private func receive(_ result: DictationTranscript.AstraReview, original: String) async {
         if let failure = result.failure {
             let reason: DictationReviewStatus =
                 switch failure {
@@ -135,10 +134,7 @@ package final class DictationReviewController {
             return end(reason)
         }
         if let polished = result.polishedText {
-            if polished == original {
-                didKeep?(original, [])
-                return end(.astraUnchanged)
-            }
+            if polished == original { return await finishUnchanged(original) }
             guard
                 let batch = DictationCorrections(original: original, polished: polished, hints: result.comparisonHints)
             else {
@@ -149,15 +145,24 @@ package final class DictationReviewController {
         }
         guard !result.edits.isEmpty else {
             guard (result.returnedCount ?? 0) == 0 else { return end(.filtered) }
-            // Only a successful review can confirm an unchanged draft.
-            didKeep?(original, [])
-            return end(.astraUnchanged)
+            return await finishUnchanged(original)
         }
         guard let batch = DictationCorrections(original: original, edits: result.edits) else {
             return end(.astraInvalid)
         }
         self.batch = batch
         locateBatch()
+    }
+
+    private func finishUnchanged(_ original: String) async {
+        // No replacement will verify this paste. Only native readback can confirm it
+        // for learning, without selecting or copying text in an opaque editor.
+        if didKeep != nil, let editor, let id {
+            let confirmed = await editor.confirmsDraft(original)
+            guard !Task.isCancelled, self.id == id else { return }
+            if confirmed { didKeep?(original, []) }
+        }
+        end(.astraUnchanged)
     }
 
     private func locateBatch() {
