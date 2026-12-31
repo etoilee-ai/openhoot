@@ -188,7 +188,7 @@ struct MeetingReminderCard: View {
     }
 }
 
-private struct ReminderButtonStyle: ButtonStyle {
+struct ReminderButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.opacity(configuration.isPressed ? 0.62 : 1)
     }

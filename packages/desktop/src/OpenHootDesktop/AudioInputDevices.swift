@@ -56,6 +56,10 @@ package enum AudioInputError: LocalizedError, AppTextError, Equatable {
 
 /// Device metadata only: enumeration never opens an input or requests microphone permission.
 package enum AudioInputHardware {
+    static var defaultInput: AudioDeviceID? {
+        uint32(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultInputDevice)
+    }
+
     package static func snapshot() -> AudioInputSnapshot {
         var address = property(kAudioHardwarePropertyDevices)
         var size: UInt32 = 0
@@ -78,8 +82,7 @@ package enum AudioInputHardware {
             else { return nil }
             return .init(uid: uid, objectID: id, name: name, transport: transport(id))
         }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-        return .init(
-            devices: devices, defaultID: uint32(system, kAudioHardwarePropertyDefaultInputDevice))
+        return .init(devices: devices, defaultID: defaultInput)
     }
 
     /// Coarse connection type for runtime logs. Never the device name, which can identify a person.

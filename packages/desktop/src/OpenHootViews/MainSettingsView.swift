@@ -242,16 +242,30 @@ struct MainSettingsView<Details: View>: View {
 
 struct MeetingDetectionSetting: View {
     @AppStorage(AppPreferences.detectCallsKey) private var enabled = true
+    @AppStorage(AppPreferences.autoEndMeetingsKey) private var autoEnd = true
+    var language = AppPreferences.language()
 
     var body: some View {
-        let title = L10n.text("自动检测通话", "Automatically detect any call")
+        let title = L10n.text("自动检测通话", "Automatically detect any call", language: language)
         let hint = L10n.text(
             "会议应用或浏览器使用麦克风时提醒我。只有选择“开始会议”才会录音。",
-            "Show a reminder when a calling app or browser uses the microphone. Choose Start Meeting to record.")
+            "Show a reminder when a calling app or browser uses the microphone. Choose Start Meeting to record.",
+            language: language)
         SettingsControlRow(title, description: hint) {
             Toggle(title, isOn: $enabled)
                 .labelsHidden().toggleStyle(MainSwitchStyle())
                 .accessibilityHint(hint).accessibilityIdentifier("meeting-detection")
+        }
+        SettingsDivider()
+        let stop = L10n.text("通话结束时自动停止录音", "Stop recording when a call ends", language: language)
+        let detail = L10n.text(
+            "通话结束或手动录音连续 10 分钟没有新转写时，倒计时后停止并保存。选择“继续录音”可取消。",
+            "When a call ends or a manual recording has no new words for 10 minutes, choose Keep recording to cancel the countdown.",
+            language: language)
+        SettingsControlRow(stop, description: detail) {
+            Toggle(stop, isOn: $autoEnd)
+                .labelsHidden().toggleStyle(MainSwitchStyle())
+                .accessibilityHint(detail).accessibilityIdentifier("meeting-auto-end")
         }
     }
 }

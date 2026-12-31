@@ -1,4 +1,5 @@
 import Foundation
+import OpenHootInterface
 
 /// One invitation per continuous use of input by an app. All times are monotonic uptime.
 package struct MeetingReminder {
@@ -35,8 +36,21 @@ package struct MeetingReminder {
 
     package init() {}
 
+    // A failed read cannot complete the confirmation delay or the end grace period.
+    // Keep explicit snoozes and the user's decision about any existing invitation.
+    package mutating func unavailable() {
+        for (owner, call) in calls {
+            if call.eligibleAt != nil && !call.snoozed {
+                calls[owner] = nil
+            } else {
+                calls[owner]?.missingSince = nil
+            }
+        }
+    }
+
     package mutating func sample(
-        _ active: Set<String>, at now: TimeInterval, available: Bool = true, recording: Bool = false
+        _ active: Set<String>, at now: TimeInterval, available: Bool = true, recording: Bool = false,
+        preferred: Set<String> = []
     ) {
         // A short gap can be the same call switching devices or restarting an audio service.
         for (owner, call) in calls {
@@ -67,7 +81,12 @@ package struct MeetingReminder {
         }
         guard available, offer == nil else { return }
         // Keep the selected source stable even if the process list changes order.
-        if let owner = active.sorted().first(where: { (calls[$0]?.eligibleAt ?? .infinity) <= now }) {
+        func rank(_ id: String) -> (Int, String) {
+            if preferred.contains(id) { return (0, id) }
+            return (CallSnapshot.browsers.contains(id) ? 2 : 1, id)
+        }
+        let ranked = active.sorted { rank($0) < rank($1) }
+        if let owner = ranked.first(where: { (calls[$0]?.eligibleAt ?? .infinity) <= now }) {
             // Consumed even if input briefly drops or the user starts dictating.
             // Only an explicit snooze schedules a second invitation for this call.
             calls[owner] = Call()

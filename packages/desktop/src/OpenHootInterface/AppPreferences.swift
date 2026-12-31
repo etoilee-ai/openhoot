@@ -4,6 +4,11 @@ package enum AppPreferences {
 
     package static let dictationSystemAudioKey = "openhoot.dictationSystemAudio"
     package static let detectCallsKey = "openhoot.detectCalls"
+    package static let autoEndMeetingsKey = "openhoot.autoEndMeetings"
+
+    package static func autoEndMeetings(in defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: autoEndMeetingsKey) as? Bool ?? true
+    }
 
     package static func detectCalls(in defaults: UserDefaults = .standard) -> Bool {
         onboardingCompleted(in: defaults) && (defaults.object(forKey: detectCallsKey) as? Bool ?? true)

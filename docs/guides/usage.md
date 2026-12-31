@@ -77,15 +77,24 @@ Computer Use gives the agent access to the Mac for the current task. With permis
 
 ## Meetings
 
-Call detection is on by default after setup. OpenHoot checks which supported calling apps and browsers are using the microphone. It can mistake a voice message or a microphone test for a call. It can’t see the contents of browser tabs. To turn off reminders, clear **Settings → Capture → Automatically detect any call**.
+Call detection is on by default after setup. OpenHoot checks which supported calling apps and browsers are using the microphone. It can mistake a voice message or a microphone test for a call. With existing Accessibility access, it can also check call control identifiers in Zoom, Teams, Slack and browser toolbars. Detection never reads page content, URLs, window titles or messages. To turn off reminders, clear **Settings → Capture → Automatically detect any call**.
 
 The **Start Meeting** button fills from left to right over 20 seconds. The countdown pauses while you hover over the reminder, focus it with the keyboard or VoiceOver, or open the arrow menu. You can dismiss the reminder or choose **Snooze for 2 min** from the menu. If the countdown ends, the reminder disappears without recording.
 
 Get everyone’s permission, then choose **Start Meeting** in the reminder or in **Meetings**. In the separate Note window, edit the title or write in **My thoughts**. **Transcript** labels your microphone **You** and mixed system audio **Them**. Closing the window leaves recording running in the background. Use the floating timer to reopen the note or choose **Stop recording** there or in the note.
 
+**Settings → Capture → Stop recording when a call ends** is on by default. It works independently of start reminders. Turning it off dismisses a pending end prompt and keeps recording.
+
+- If you started from a reminder, OpenHoot follows that app. For a manual start, it can link a single Zoom, Teams or Webex app that starts using the microphone within the first six minutes and keeps using it for a minute.
+- When the app releases the microphone, OpenHoot checks for a device switch, reconnection, active call controls and recent speech from other apps. **Has the meeting ended?** can appear even with the Note closed. Choose **Stop now** or **Keep recording**. When the prompt says **Stopping in**, OpenHoot stops after the ten-second countdown. A browser can use the microphone for many reasons. A browser prompt marked **Keeps recording** closes without stopping.
+- For a manual recording without a linked call, the first words start a silence check. After ten minutes of healthy capture without new transcription, you have 30 seconds to keep recording. New words cancel the warning.
+- Hover over the prompt or focus it to pause the countdown. Click the question to focus it, then use Tab and Return or Space to choose. Escape keeps recording. Reconnecting before the countdown ends cancels the prompt. Once stopped, a note won’t start recording again.
+
+Mute and device changes can look like a hang-up. A browser or app that keeps the microphone open can hide one. Use **Stop recording** when you know the call has ended.
+
 **Before you start**, check the agent named under **Meeting detected** or in **Meetings**. The reminder shows **Now** if no agent is selected. The **Start Meeting** tooltip and VoiceOver hint also explain consent and possible cloud use.
 
-Transcription runs on your Mac. After you stop and the final words are saved, OpenHoot can send the final transcript and **My thoughts** to the named Codex or Claude Code command-line app. The agent may send this text to a cloud model and use subscription credits. Generation never sends meeting audio.
+Transcription runs on your Mac. After a manual or automatic stop, once the final words are saved, OpenHoot can send the final transcript and **My thoughts** to the named Codex or Claude Code command-line app. The agent may send this text to a cloud model and use subscription credits. Generation never sends meeting audio.
 
 The agent can fill a blank title even for a short meeting. Meetings lasting at least one minute also get a summary automatically. For shorter meetings, choose **Generate summary**. If no agent was named before recording or a different agent is selected when you stop, OpenHoot skips automatic generation. To set up an agent, connect an **AI subscription** under **Settings → AI models** and select it under **Agent tasks**.
 

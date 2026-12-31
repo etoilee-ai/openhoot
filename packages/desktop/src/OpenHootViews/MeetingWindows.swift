@@ -29,7 +29,8 @@ package final class MeetingWindows: NSObject, NSWindowDelegate, NSMenuItemValida
     // returning also restores the reader's scroll position and any open search.
     private var background: (session: MeetingSessionModel, content: NSView)?
     package var session: MeetingSessionModel? { background?.session ?? editor }
-    @ObservationIgnored var onRecordingStart: (() -> Void)?
+    @ObservationIgnored var onRecordingStart: ((String?) -> Void)?
+    @ObservationIgnored var onRecordingStop: (() -> Void)?
     @ObservationIgnored private var afterDrain: ((Bool) -> Void)?
     @ObservationIgnored var hideNote: @MainActor (NSWindow) -> Void = { $0.orderOut(nil) }
     @ObservationIgnored var confirmQuit: @MainActor () -> QuitDecision = MeetingWindows.confirmSaveFailure
@@ -82,12 +83,12 @@ package final class MeetingWindows: NSObject, NSWindowDelegate, NSMenuItemValida
 
     func start() { start(disclosing: summaries.agent) }
 
-    func start(disclosing agent: ExecutorsSnapshot.ID?) {
+    func start(disclosing agent: ExecutorsSnapshot.ID?, owner: String? = nil) {
         if !canStartNewMeeting {
             reopen()
         } else {
             load()
-            open(MeetingNote(), recording: true, disclosedAgent: agent)
+            open(MeetingNote(), recording: true, disclosedAgent: agent, owner: owner)
         }
     }
 
@@ -223,7 +224,6 @@ package final class MeetingWindows: NSObject, NSWindowDelegate, NSMenuItemValida
             }
         }
         if note.summary?.isEmpty == false { editor.tab = .summary }
-        editor.onRecordingStart = { [weak self] in self?.onRecordingStart?() }
         editor.onFinish = { [weak self, weak editor] in
             guard let self, let editor else { return }
             hidePill()
@@ -239,7 +239,9 @@ package final class MeetingWindows: NSObject, NSWindowDelegate, NSMenuItemValida
         return editor
     }
 
-    private func open(_ note: MeetingNote, recording: Bool, disclosedAgent: ExecutorsSnapshot.ID? = nil) {
+    private func open(
+        _ note: MeetingNote, recording: Bool, disclosedAgent: ExecutorsSnapshot.ID? = nil, owner: String? = nil
+    ) {
         guard editor?.flush() != false else {
             // Opening history must not reveal a different note whose final save is still failing.
             if recording { showEditor() }
@@ -262,7 +264,12 @@ package final class MeetingWindows: NSObject, NSWindowDelegate, NSMenuItemValida
         host.sizingOptions = []
         window.contentView = host
         showEditor()
-        if recording { editor.begin(disclosing: disclosedAgent) }
+        if recording {
+            // Keep the source with this editor through a blocked start and explicit retry.
+            editor.onRecordingStart = { [weak self] in self?.onRecordingStart?(owner) }
+            editor.onRecordingStop = { [weak self] in self?.onRecordingStop?() }
+            editor.begin(disclosing: disclosedAgent)
+        }
     }
 
     private func releaseEditor() {
