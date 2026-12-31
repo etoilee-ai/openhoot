@@ -3,10 +3,12 @@ import Testing
 
 @testable import OpenHootDesktop
 @testable import OpenHootInterface
+@testable import OpenHootViews
 
 @MainActor
 struct VisibleBodyTests {
-    @Test func previewContextFollowsLunaProofreadingAcrossNormalLaunches() throws {
+    @Test(arguments: ["production", "preview", "development", "unknown"])
+    func windowContextFollowsLunaProofreadingAcrossLaunches(_ environment: String) throws {
         let id = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: id))
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(id)
@@ -14,37 +16,43 @@ struct VisibleBodyTests {
             defaults.removePersistentDomain(forName: id)
             try? FileManager.default.removeItem(at: root)
         }
-        func build(_ environment: String) throws -> Bundle {
-            let url = root.appendingPathComponent(environment + ".bundle")
-            let contents = url.appendingPathComponent("Contents")
-            try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
-            let info = ["OpenHootEnvironment": environment, "CFBundleIdentifier": "test.\(id).\(environment)"]
-            let data = try PropertyListEncoder().encode(info)
-            try data.write(to: contents.appendingPathComponent("Info.plist"))
-            return try #require(Bundle(url: url))
-        }
-        let preview = try build("preview")
+        let url = root.appendingPathComponent(environment + ".bundle")
+        let contents = url.appendingPathComponent("Contents")
+        try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
+        let info = ["OpenHootEnvironment": environment, "CFBundleIdentifier": "test.\(id).\(environment)"]
+        let data = try PropertyListEncoder().encode(info)
+        try data.write(to: contents.appendingPathComponent("Info.plist"))
+        let bundle = try #require(Bundle(url: url))
         AppPreferences.applyProofreadingDefaults(in: defaults)
-        #expect(AppPreferences.mayExtractVisibleBody(in: defaults, bundle: preview))
-        #expect(!AppPreferences.mayReadFrontWindow(in: defaults, bundle: preview))
-        defaults.set(true, forKey: "openhoot.windowOCR")
-        #expect(AppPreferences.mayReadFrontWindow(in: defaults, bundle: preview))
-        for environment in ["development", "production"] {
-            let other = try build(environment)
-            #expect(!AppPreferences.mayExtractVisibleBody(in: defaults, bundle: other))
-            #expect(!AppPreferences.mayReadFrontWindow(in: defaults, bundle: other))
+        let key = "openhoot.windowOCR"
+        let disclosure = OnboardingText.windowContextNote(in: bundle)
+        guard environment == "preview" || environment == "production" else {
+            #expect(disclosure.isEmpty)
+            defaults.set(true, forKey: key)
+            #expect(!AppPreferences.mayExtractVisibleBody(in: defaults, bundle: bundle))
+            #expect(!AppPreferences.mayReadFrontWindow(in: defaults, bundle: bundle))
+            return
         }
+        #expect(disclosure.contains("OpenAI"))
+        #expect(AppPreferences.mayExtractVisibleBody(in: defaults, bundle: bundle))
+        #expect(AppPreferences.mayReadFrontWindow(in: defaults, bundle: bundle))
+        #expect(defaults.object(forKey: key) == nil)
+        defaults.set(false, forKey: key)
 
         let next = try #require(UserDefaults(suiteName: id))
         AppPreferences.applyProofreadingDefaults(in: next)
-        #expect(AppPreferences.mayExtractVisibleBody(in: next, bundle: preview))
+        #expect(AppPreferences.mayExtractVisibleBody(in: next, bundle: bundle))
+        #expect(!AppPreferences.mayReadFrontWindow(in: next, bundle: bundle))
+        next.set(true, forKey: key)
+        #expect(AppPreferences.mayReadFrontWindow(in: next, bundle: bundle))
         AppPreferences.setProofreading(false, in: next)
-        #expect(!AppPreferences.mayReadFrontWindow(in: next, bundle: preview))
-        #expect(!AppPreferences.mayExtractVisibleBody(in: next, bundle: preview))
+        #expect(!AppPreferences.mayReadFrontWindow(in: next, bundle: bundle))
+        #expect(!AppPreferences.mayExtractVisibleBody(in: next, bundle: bundle))
         AppPreferences.setProofreading(true, in: next)
-        #expect(AppPreferences.mayExtractVisibleBody(in: next, bundle: preview))
+        #expect(AppPreferences.mayReadFrontWindow(in: next, bundle: bundle))
         next.set(false, forKey: AppPreferences.lunaDictationReviewKey)
-        #expect(!AppPreferences.mayExtractVisibleBody(in: next, bundle: preview))
+        #expect(!AppPreferences.mayExtractVisibleBody(in: next, bundle: bundle))
+        #expect(!AppPreferences.mayReadFrontWindow(in: next, bundle: bundle))
     }
 
     @Test func windowIncludesHeadingAndDraftBeyondTheColumnLimit() {

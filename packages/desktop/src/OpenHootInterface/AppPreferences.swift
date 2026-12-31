@@ -45,19 +45,23 @@ package enum AppPreferences {
         proofreadingEnabled(in: defaults) && defaults.bool(forKey: lunaDictationReviewKey)
     }
 
-    /// DesktopLaunch verifies the packaged environment and bundle identity before capture.
-    /// Preview includes visible context in Luna proofreading on every launch.
+    /// Only packaged release channels support visible context and automatic learning.
     package static func supportsVisibleContext(in bundle: Bundle = .main) -> Bool {
-        bundle.object(forInfoDictionaryKey: "OpenHootEnvironment") as? String == "preview"
+        switch bundle.object(forInfoDictionaryKey: "OpenHootEnvironment") as? String {
+        case "production", "preview": true
+        default: false
+        }
     }
 
     package static func mayExtractVisibleBody(in defaults: UserDefaults = .standard, bundle: Bundle = .main) -> Bool {
         supportsVisibleContext(in: bundle) && mayReviewWithLuna(in: defaults)
     }
 
-    /// A local Preview trial. Never enable window sharing for ordinary launches.
+    /// Preserve an explicit choice to restrict text recognition to the editor column.
     package static func mayReadFrontWindow(in defaults: UserDefaults = .standard, bundle: Bundle = .main) -> Bool {
-        mayExtractVisibleBody(in: defaults, bundle: bundle) && defaults.bool(forKey: "openhoot.windowOCR")
+        guard mayExtractVisibleBody(in: defaults, bundle: bundle) else { return false }
+        let key = "openhoot.windowOCR"
+        return defaults.object(forKey: key) == nil || defaults.bool(forKey: key)
     }
 
     package static func autoReplaceAstra(in defaults: UserDefaults = .standard) -> Bool {

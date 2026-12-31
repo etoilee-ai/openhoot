@@ -28,7 +28,7 @@ final class ContextTiming: Sendable {
     }
 }
 
-/// One ordinary Preview dictation. Only names grounded in the visible body belong here.
+/// One ordinary dictation with local diagnostics enabled. Only names grounded in visible text belong here.
 /// A draft, an edit, a saved-only spelling or an error message must never become a field.
 @MainActor
 package final class ContextTrace {
