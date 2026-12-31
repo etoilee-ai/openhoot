@@ -103,6 +103,7 @@ struct InlineFieldTests {
         #expect(PasteShortcut.permits([], holding: nil))
         #expect(PasteShortcut.permits(.option, holding: .standard))
         #expect(!PasteShortcut.permits(.option, holding: nil))
+        #expect(!PasteShortcut.permits(.shift, holding: .standard))
         #expect(!PasteShortcut.permits([.command, .option], holding: .standard))
         #expect(!PasteShortcut.permits(.control, holding: .mouseButton(4)))
         #expect(PasteShortcut.permits(.control, holding: .combination(keyCode: 3, modifiers: .control)))

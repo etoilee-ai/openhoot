@@ -132,8 +132,10 @@ package final class InlineDictation {
             }
             let count = words.count
             let previous = recognized.count
-            guard count >= previous else { return nil }
+            guard count > 0, count >= previous else { return nil }
             let current = String(words)
+            // A repeated hypothesis can unblock a draft that was never posted.
+            if current == recognized { return draft }
             defer { recognized = current }
             guard count > previous else { return nil }
             // Bound the edit-distance calculation on the main actor. Large rewrites
@@ -158,7 +160,7 @@ package final class InlineDictation {
                 pending = nil
                 let previous = written ?? ""
                 // A suffix that changes the last grapheme would require selecting it.
-                guard next.hasPrefix(previous) else { continue }
+                guard next != previous, next.hasPrefix(previous) else { continue }
                 switch await target.update(previous, next) {
                 case .verified, .posted: written = next
                 case .deferred: continue

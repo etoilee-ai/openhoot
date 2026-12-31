@@ -159,6 +159,29 @@ final class InlineDictationTests: XCTestCase {
         XCTAssertEqual(view.string, "A|B")
     }
 
+    func testRepeatedPartialRetriesOnlyAnUnsentDraft() async throws {
+        let view = editor()
+        let local = try XCTUnwrap(InlineDictation.Target.local(view) { _ in true })
+        var attempts: [String] = []
+        let session = InlineDictation {
+            .init(app: local.app, bundleID: nil, editor: local.editor) { before, after in
+                attempts.append(after)
+                if attempts.count == 1 { return .deferred }
+                let result = await local.update(before, after)
+                return result == .verified ? .posted : result
+            }
+        }
+        session.preview("欢迎。")
+        try await waitForLayout(in: view) { attempts.count == 1 }
+        XCTAssertEqual(view.string, "A|B")
+        session.preview("欢迎！")
+        try await waitForLayout(in: view, timeout: .milliseconds(400)) { view.string == "A欢迎|B" }
+        session.preview("欢迎。")
+        session.preview("欢迎大家。")
+        try await waitForLayout(in: view) { view.string == "A欢迎大家|B" }
+        XCTAssertEqual(attempts, ["欢迎", "欢迎", "欢迎大家"])
+    }
+
     func testUnconfirmedFinalPasteIsNeverRepeatedOrLeftOnTheClipboard() async throws {
         let view = editor()
         let board = NSPasteboard.withUniqueName()

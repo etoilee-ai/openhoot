@@ -28,7 +28,7 @@ enum PasteShortcut {
             })
     }
 
-    private static func available(_ pid: pid_t, holding shortcut: CaptureShortcut?) -> Bool {
+    static func available(_ pid: pid_t, holding shortcut: CaptureShortcut?) -> Bool {
         let flags = CGEventSource.flagsState(.combinedSessionState)
         return !Task.isCancelled && PasteVerification.frontmost(pid)
             && permits(.init(rawValue: UInt(flags.rawValue)), holding: shortcut)

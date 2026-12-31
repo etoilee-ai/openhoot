@@ -124,6 +124,9 @@ extension PasteVerification {
         }
         if before.utf16.elementsEqual(after.utf16) { return .verified }
         guard let next = old.replacing(with: after), let edit = old.edit(to: after) else { return .rejected }
+        // Check before selecting or borrowing the clipboard. A blocked shortcut must not
+        // change the pasteboard generation and suppress a private copy on finish.
+        guard await PasteShortcut.available(pid, holding: shortcut) else { return .deferred }
         let selected = edit.selection.length > 0
         let inputs = await DictationSelectionKeys.editingInputCount()
         if selected {
