@@ -139,7 +139,7 @@ In **Settings → Capture → While you speak**, select a card to apply it immed
 
 - **Waveform at the bottom** shows only the waveform while you speak.
 - **Text at the bottom** shows the latest words beside the waveform.
-- **Text below the cursor** shows an underlined draft in a small window below the insertion point. Gray words may still change. The waveform stays at the bottom.
+- **Text below the cursor** shows an underlined draft in a small window below the insertion point. New or revised words appear in gray. As consecutive drafts agree, earlier words darken. The waveform stays at the bottom.
 
 **Text at the bottom** can show speech even when the cursor is in a password field. If you include system audio, drafts can include speech from other apps. This mode also shows Voice Assistant drafts. Switch to **Waveform at the bottom** to hide them.
 

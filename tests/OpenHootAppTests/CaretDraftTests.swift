@@ -15,6 +15,47 @@ final class CaretDraftTests: XCTestCase {
         XCTAssertEqual(words.provisional, " Friday")
     }
 
+    func testOnlyNewlyAgreedWordsDarkenWhileTheSentenceIsStillProvisional() throws {
+        var progress = CaretDraftProgress()
+        let first = try XCTUnwrap(progress.update(confirmed: "", provisional: "把会议"))
+        XCTAssertEqual(first.confirmed, "")
+        XCTAssertEqual(first.provisional, "把会议")
+        XCTAssertEqual(progress.update(confirmed: "", provisional: "把会议"), first)
+
+        let next = try XCTUnwrap(progress.update(confirmed: "", provisional: "把会议改到周四"))
+        XCTAssertEqual(next.confirmed, "把会议")
+        XCTAssertEqual(next.darkening, 3)
+        XCTAssertEqual(next.provisional, "改到周四")
+
+        let revised = try XCTUnwrap(progress.update(confirmed: "", provisional: "把会议改到周五下午"))
+        XCTAssertEqual(revised.confirmed, "把会议改到周")
+        XCTAssertEqual(revised.darkening, 3)
+        XCTAssertEqual(revised.provisional, "五下午")
+
+        let changed = try XCTUnwrap(progress.update(confirmed: "", provisional: "把会面改到明天"))
+        XCTAssertEqual(changed.confirmed, "把会")
+        XCTAssertEqual(changed.darkening, 0)
+        XCTAssertEqual(changed.provisional, "面改到明天")
+    }
+
+    func testNativeConfirmationTakesPrecedenceAndLongDraftsKeepTheirBoundary() throws {
+        var progress = CaretDraftProgress()
+        _ = progress.update(confirmed: "", provisional: "See Ray")
+        let corrected = try XCTUnwrap(progress.update(confirmed: "See May", provisional: " today"))
+        XCTAssertEqual(corrected.confirmed, "See May")
+        XCTAssertEqual(corrected.provisional, " today")
+        let final = try XCTUnwrap(progress.update(confirmed: "See May today", provisional: ""))
+        XCTAssertEqual(final.confirmed, "See May today")
+        XCTAssertEqual(final.provisional, "")
+
+        let long = String(repeating: "abc", count: 55) + "👩🏽‍💻"
+        _ = progress.update(confirmed: "", provisional: long)
+        let more = try XCTUnwrap(progress.update(confirmed: "", provisional: long + " next"))
+        XCTAssertEqual(more.confirmed, String(long.suffix(120)))
+        XCTAssertEqual(more.provisional, " next")
+        XCTAssertEqual(more.darkening, 120)
+    }
+
     func testPanelFitsTheLatestTextWithoutTakingFocus() throws {
         let panel = CaretDraftPanel()
         XCTAssertFalse(panel.canBecomeKey)

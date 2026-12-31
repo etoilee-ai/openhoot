@@ -2,17 +2,40 @@ import AppKit
 import OpenHootInterface
 import SwiftUI
 
+/// The helper can keep an entire utterance provisional until a pause. Use agreement
+/// across distinct hypotheses for display only, before shortening a long line.
+struct CaretDraftProgress {
+    private var previous = ""
+    private var stableCount = 0
+
+    mutating func update(confirmed: String, provisional: String) -> CaretDraft? {
+        let words = confirmed + provisional
+        let known = confirmed.count
+        var prior = previous.makeIterator()
+        let agreed = words == previous ? stableCount : words.prefix { $0 == prior.next() }.count
+        let next = max(known, agreed)
+        let darkening = max(0, next - max(known, stableCount))
+        previous = words
+        stableCount = next
+        let boundary = words.index(words.startIndex, offsetBy: next)
+        return CaretDraft(
+            confirmed: String(words[..<boundary]), provisional: String(words[boundary...]), darkening: darkening)
+    }
+}
+
 struct CaretDraft: Equatable {
     let confirmed: String
     let provisional: String
+    let darkening: Int
 
-    init?(confirmed: String, provisional: String) {
+    init?(confirmed: String, provisional: String, darkening: Int = 0) {
         // Keep the word boundary, including a leading space in the tentative part.
         let prefix = Self.line(confirmed)
         let suffix = Self.line(provisional)
         guard !prefix.allSatisfy(\.isWhitespace) || !suffix.allSatisfy(\.isWhitespace) else { return nil }
         self.confirmed = suffix.isEmpty ? prefix.trimmingCharacters(in: .whitespaces) : prefix
         self.provisional = prefix.isEmpty ? suffix.trimmingCharacters(in: .whitespaces) : suffix
+        self.darkening = min(darkening, self.confirmed.count)
     }
 
     private static func line(_ text: String) -> String {
@@ -27,12 +50,23 @@ struct CaretDraftBubble: View {
     let draft: CaretDraft
     var fontSize: CGFloat = 14
 
+    @ReduceMotion private var reduceMotion
+
     var body: some View {
-        let settled = Text(verbatim: draft.confirmed).foregroundColor(MainTheme.text)
+        let settled = Text(verbatim: String(draft.confirmed.dropLast(draft.darkening)))
+        let changing = Text(verbatim: String(draft.confirmed.suffix(draft.darkening)))
         let pending = Text(verbatim: draft.provisional).foregroundColor(MainTheme.text.opacity(0.55))
-        (settled + pending)
+        let animate = !reduceMotion && draft.darkening > 0
+        Text(verbatim: draft.confirmed + draft.provisional)
+            .keyframeAnimator(initialValue: 1.0, trigger: draft) { _, opacity in
+                (settled + changing.foregroundColor(MainTheme.text.opacity(animate ? opacity : 1)) + pending)
+                    .underline()
+            } keyframes: { _ in
+                MoveKeyframe(0.55)
+                LinearKeyframe(1, duration: 0.2)
+            }
+            .foregroundStyle(MainTheme.text)
             .font(.system(size: fontSize))
-            .underline()
             .lineLimit(1).truncationMode(.head)
             .padding(.horizontal, Self.inset).padding(.vertical, 3)
             .background(MainTheme.panel, in: RoundedRectangle(cornerRadius: 6))
@@ -49,6 +83,7 @@ package final class CaretDraftController {
     private let render: (CaretDraft?, CGRect?) -> Void
     private var locate: (@MainActor () async -> CGRect?)?
     private var tracking: Task<Void, Never>?
+    private var progress = CaretDraftProgress()
     private var draft: CaretDraft?
 
     package convenience init() {
@@ -82,7 +117,7 @@ package final class CaretDraftController {
     package func update(confirmed: String, provisional: String) {
         guard let locate else { return }
         guard enabled() else { return end() }
-        draft = CaretDraft(confirmed: confirmed, provisional: provisional)
+        draft = progress.update(confirmed: confirmed, provisional: provisional)
         guard draft != nil else { return hide() }
         guard tracking == nil else { return }
 
@@ -112,6 +147,7 @@ package final class CaretDraftController {
     private func hide() {
         tracking?.cancel()
         tracking = nil
+        progress = CaretDraftProgress()
         draft = nil
         render(nil, nil)
     }
