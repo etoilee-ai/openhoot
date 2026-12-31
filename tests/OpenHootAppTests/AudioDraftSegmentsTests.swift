@@ -293,6 +293,19 @@ struct AudioDraftSegmentsTests {
         }
     }
 
+    @Test func aParagraphContinuationCannotChangeAnExistingNumericLiteral() {
+        let previous = "Intro.\nlet n = 5."
+        let draft = "Intro.\nlet n = 1"
+        for literal in ["1_000", "1e6", "1E-6", "1E+6"] {
+            let edits = [AudioDraftOutput.Revision(before: "let n = 5.", after: "let n = " + literal)]
+            #expect(AudioDraftSegments.revise(draft, previous: previous, with: edits) == nil)
+        }
+        let identifier = [AudioDraftOutput.Revision(before: "代号。", after: "代号 X2。")]
+        #expect(AudioDraftSegments.revise("前言。\n代号 X", previous: "代号。", with: identifier) == "前言。\n代号 X2。")
+        let count = [AudioDraftOutput.Revision(before: "数量。", after: "共 1件。")]
+        #expect(AudioDraftSegments.revise("前言。\n共 1", previous: "数量。", with: count) == "前言。\n共 1件。")
+    }
+
     @Test func resolvingRevisionsIsAtomicAndDoesNotChainReplacements() {
         let text = "周三审核，周四上线。"
         let edits = [AudioDraftOutput.Revision(before: "v2", after: "v3")]

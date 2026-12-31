@@ -102,11 +102,14 @@ struct AudioDraftOutput: Equatable, Sendable {
         return text[start].isWhitespace || AstraDictationReview.isWholeSpan(start..<text.endIndex, in: text)
     }
 
-    /// Keep both sides of a decimal or grouping separator with the number.
+    /// A continuation can complete a name (X → X2), but must not extend a
+    /// digit into a new numeric literal (1 → 1_000 or 1e6).
     static func splitsNumber(_ text: Substring, at start: String.Index) -> Bool {
         guard start > text.startIndex, start < text.endIndex else { return false }
-        if text[start].isNumber && text[text.index(before: start)].isNumber { return true }
-        let separator = text[start].isNumber ? text.index(before: start) : start
+        let left = text.index(before: start)
+        let next = text[start]
+        if text[left].isNumber && (next.isNumber || next == "_" || next.isASCII && next.isLetter) { return true }
+        let separator = next.isNumber ? left : start
         guard separator > text.startIndex, text[text.index(before: separator)].isNumber,
             text[text.index(after: separator)...].first?.isNumber == true
         else { return false }
