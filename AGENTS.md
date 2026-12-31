@@ -2,6 +2,20 @@
 
 Read the [README and limitations](README.md), [contributing guide](CONTRIBUTING.md) and [open pull requests](https://github.com/etoilee-ai/openhoot/pulls) before starting. Coordinate overlapping work. Use a branch and a pull request (PR) for changes to `main`. Maintain instructions here. [CLAUDE.md](CLAUDE.md) imports this file.
 
+## Shared local Preview
+
+Check for a configured manager at `$(git rev-parse --path-format=absolute --git-common-dir)/../output/local-preview/manager.mjs`. When present, use one feature branch and worktree per session. Leave the running Preview and other sessions’ worktrees alone. Never copy other branches into a feature PR or run separate Preview launchers.
+
+After focused checks pass and a Mac feature is ready to try, commit it on its own branch. From that clean worktree run the following commands unless the user opted out of local integration.
+
+```sh
+manager="$(git rev-parse --path-format=absolute --git-common-dir)/../output/local-preview/manager.mjs"
+node "$manager" ready "Short feature name"
+node "$manager" status
+```
+
+Submit only trusted local changes intended for this Mac. Skip drafts, website-only changes, documentation, CI and release work. Check the final status for the exact commit and build before reporting it live. Report conflicts or failed builds in the originating session. Keep the previous build running and resolve compatibility in the private integration checkout when appropriate. A local handoff never authorizes pushing, merging to main or publishing.
+
 ## Project boundaries
 
 - Use the [documentation index](docs/README.md) and [workspace map](docs/architecture/system.md#workspace-layout) to find the relevant package. Check documented behavior against the source. Follow the [website instructions](packages/website/AGENTS.md) for public site changes. Write docs in English with English UI labels and sample images. The app follows the system language by default.
