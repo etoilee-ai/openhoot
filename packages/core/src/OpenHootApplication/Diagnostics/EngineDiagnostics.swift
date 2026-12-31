@@ -16,6 +16,7 @@ extension CoreEngine {
             "runtimeInfo": RuntimeMetadata.json(runtimeInfo),
             "strategy": config.strategy,
             "detector": liveDetector.configured ? liveDetector.routes() : NSNull(),
+            "quickTextReady": quickTextReady(),
             "pid": ProcessInfo.processInfo.processIdentifier,
             "uptimeS": Date().timeIntervalSince(startedAt),
             "rssMb": Double(usage.ru_maxrss) / 1024 / 1024,

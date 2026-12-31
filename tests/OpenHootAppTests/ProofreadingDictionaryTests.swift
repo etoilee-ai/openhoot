@@ -189,20 +189,24 @@ struct ProofreadingDictionaryTests {
         let dictionary = ProofreadingDictionary()
         try dictionary.learn(["Velorr", "Nirre"])
         let draft = "给 VeloRR 增加了新功能。"
-        #expect(dictionary.learnedHints(raw: draft, draft: draft) == ["Velorr"])
-        let audio = dictionary.concurrentMatches(raw: draft, draft: draft, nearby: [])
-        #expect(audio.spellings == ["Velorr"])
+        #expect(dictionary.enabledSpellings == ["Velorr", "Nirre"])
+        let audio = ProofreadingDictionary.concurrentMatches(
+            draft: draft, saved: dictionary.enabledSpellings, nearby: [])
+        #expect(audio.spellings == ["Velorr", "Nirre"])
         #expect(audio.dictionaryMatches.isEmpty && audio.nearby.isEmpty)
 
         let corrected = "给 Velorr 增加了新功能。"
-        let exact = dictionary.concurrentMatches(raw: draft, draft: corrected, nearby: [])
-        #expect(exact.spellings == ["Velorr"] && exact.dictionaryMatches == ["Velorr"])
+        let exact = ProofreadingDictionary.concurrentMatches(
+            draft: corrected, saved: dictionary.enabledSpellings, nearby: [])
+        #expect(exact.spellings == ["Velorr", "Nirre"] && exact.dictionaryMatches == ["Velorr"])
 
         var entry = try #require(dictionary.entries.first { $0.term == "Velorr" })
         entry.enabled = false
         try dictionary.save(entry)
-        #expect(dictionary.learnedHints(raw: draft, draft: draft).isEmpty)
-        #expect(dictionary.concurrentMatches(raw: draft, draft: draft, nearby: []).spellings.isEmpty)
+        #expect(dictionary.enabledSpellings == ["Nirre"])
+        let remaining = ProofreadingDictionary.concurrentMatches(
+            draft: draft, saved: dictionary.enabledSpellings, nearby: [])
+        #expect(remaining.spellings == ["Nirre"])
     }
 
     @Test func automaticHintsDoNotOverrideManualHomophonesOrHoldUpLuna() throws {
@@ -241,19 +245,20 @@ struct ProofreadingDictionaryTests {
         #expect(dictionary.entries.map(\.term) == ["星湾"])
     }
 
-    @Test func exactMatchesShareTheAudioBudgetAndCannotBeInventedFromAliasesOrSubstrings() throws {
+    @Test func savedNamesNeverDisplaceNearbyNamesAndOnlyWholeTermsCountAsExactMatches() throws {
         let dictionary = ProofreadingDictionary()
         try dictionary.save(Entry(term: "Kite", alias: "Paper", enabled: true))
         try dictionary.learn(["Luna", "蓝山", "Mira"])
         let text = "用 Luna 看蓝山和 KiteDesk 里的 Paper。"
         let nearby = ["Luna", "蓝山"] + (1...20).map { "Project\($0)" }
-        let hits = dictionary.matches(raw: "Mira", draft: text, nearby: nearby, selectedManual: [])
+        let hits = ProofreadingDictionary.concurrentMatches(
+            draft: text, saved: dictionary.enabledSpellings, nearby: nearby)
         #expect(Set(hits.dictionaryMatches) == ["Luna", "蓝山"])
-        #expect(hits.spellings.count == 20 && Set(hits.spellings).count == 20)
-        #expect(hits.nearby == (1...18).map { "Project\($0)" })
+        #expect(hits.spellings == dictionary.enabledSpellings + hits.nearby)
+        #expect(hits.nearby == (1...20).map { "Project\($0)" })
     }
 
-    @Test func audioRequestBudgetDoesNotCapLearningFromRetainedScreenNames() async throws {
+    @Test func localHintBudgetDoesNotCapLearningFromRetainedScreenNames() async throws {
         let dictionary = ProofreadingDictionary()
         for index in 1...7 {
             try dictionary.save(.init(term: "Spelling\(index)", alias: "item\(index)", enabled: true))
@@ -354,7 +359,7 @@ struct ProofreadingDictionaryTests {
         let dictionary = ProofreadingDictionary(home: home)
         let draft = "Review MiraForge, Kite Desk and CloudPier."
         let names = ["MiraForge", "Kite Desk", "CloudPier"]
-        let pending = dictionary.matches(raw: draft, draft: draft, nearby: names, selectedManual: []).nearby
+        let pending = ProofreadingDictionary.concurrentMatches(draft: draft, saved: [], nearby: names).nearby
         #expect(pending == names)
 
         let removed = Entry(term: "Mira Forge", enabled: true)

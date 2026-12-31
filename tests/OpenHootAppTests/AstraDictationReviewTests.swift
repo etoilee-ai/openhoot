@@ -24,184 +24,85 @@ struct AstraDictationReviewTests {
         #expect(verified.edits == [result.edits[2]])
     }
 
-    @Test(arguments: ["release", "refer", "failed", "revoked", "changed", "disabled", "noRaw", "stale", "private"])
-    func lowRiskDraftsUseOnlyVerifiedLinesAndNeedAReferralForAudio(_ scenario: String) async throws {
-        final class State {
-            var active = true
-            var permitted = true
-            var current = true
-            var calls = [String]()
-        }
-        let state = State()
-        let raw = "嗯，启动 OpenHud Preview，看这个 Nuna。"
-        let draft = "启动 OpenHud Preview，看这个 Nuna。"
-        let names = ["OpenHoot", "Luna"]
-        let missingLines = scenario == "stale"
-        let dictionary = ProofreadingDictionary()
-        if scenario != "disabled" { try dictionary.learn(["OpenHoot", "OtherSavedTerm"]) }
-        let review = AstraDictationReview(
-            enabled: { true },
-            prepare: {
-                .init(
-                    request: { audio, final, hints in
-                        #expect(state.calls == ["quick"])
-                        #expect(audio == Data([1, 2, 3, 4]) && final == draft)
-                        #expect(hints.spellings == (scenario == "disabled" ? [] : names))
-                        #expect(hints.dictionaryMatches.isEmpty)
-                        state.calls.append("audio")
-                        if scenario == "disabled" { return .init(edits: []) }
-                        return .init(edits: [.init(original: "OpenHud", replacement: "OpenHoot")])
-                    }, cancel: {},
-                    luna: .init(
-                        request: { first, final, lines, spellings in
-                            #expect(first == raw && final == draft)
-                            #expect(lines == (missingLines ? [] : names))
-                            if scenario == "disabled" { #expect(spellings.isEmpty) }
-                            #expect(!spellings.contains("OtherSavedTerm"))
-                            state.calls.append("quick")
-                            if scenario == "changed" { state.permitted = false }
-                            if scenario == "revoked" { state.active = false }
-                            if scenario == "failed" { return nil }
-                            if missingLines { return .init(review: false, terms: []) }
-                            return .init(review: scenario != "release", terms: names)
-                        }, cancel: {}, enabled: { state.active }))
-            })
-        var captured: TemporaryDictionary?
-        review.begin(id: "sample", deferPreparation: scenario == "private") {
-            let context = TemporaryDictionary(
-                enabled: { true },
-                read: {
-                    .init(lines: names, frontmost: { state.current }, isCurrent: { true })
-                })
-            captured = context
-            return context
-        }
-        #expect((captured == nil) == (scenario == "private"))
-        review.append(Data([1, 2, 3, 4]), id: "sample")
-        await captured?.work?.value
-        review.seal(id: "sample")
-        await captured?.verification?.value
-        #expect(!review.hasLunaDraft(id: "sample"))
-        if scenario != "noRaw" { review.stageDraft(raw, id: "sample") }
-        #expect(!review.hasLunaDraft(id: "other"))
-        #expect(review.hasLunaDraft(id: "sample") == (scenario != "noRaw" && scenario != "private"))
-        if scenario == "stale" { state.current = false }
-        if scenario == "disabled" {
-            for term in names { try dictionary.save(.init(term: term, enabled: false)) }
-        }
-        let result = await review.finish(
-            id: "sample", text: draft, risk: .init(score: 0.01, suspects: []), transcript: nil,
-            dictionary: dictionary, permitted: { state.permitted })
-        #expect(!review.hasLunaDraft(id: "sample"))
-        #expect(result.releasedByLuna == (scenario == "release" || missingLines))
-        #expect(result.edits.count == (scenario == "refer" ? 1 : 0))
-        switch scenario {
-        case "refer", "disabled": #expect(state.calls == ["quick", "audio"])
-        case "failed", "revoked", "changed", "release", "stale": #expect(state.calls == ["quick"])
-        default: #expect(state.calls.isEmpty)
-        }
-    }
-
-    @Test func everyRiskLevelSendsManualTermsWithoutScreenTextAndOnlyForwardsTheSelection() async throws {
+    @Test(arguments: [0.01, 0.9])
+    func sendsAllEnabledSpellingsWithTheInsertedDraftAtEitherRiskLevel(_ score: Double) async throws {
         let dictionary = ProofreadingDictionary()
         try dictionary.save(.init(term: "KiteDeck", alias: "Kite Desk", enabled: true))
         try dictionary.save(.init(term: "Private", alias: "Kite Desk", enabled: false))
         try dictionary.save(.init(term: "Unrelated", enabled: true))
+        let learned = (1...21).map { "Orbit\($0)" } + ["Brightna", "Briteno", "LeafPad"]
+        try dictionary.learn(learned)
+        let first = "Open Kite Desk with Brightno"
+        let draft = "Open the desk with Brightno."
         var submissions = [[String]]()
         let review = AstraDictationReview(
             enabled: { true },
-            prepare: {
-                .init(
-                    request: { _, text, hints in
-                        #expect(text == "Open the desk.")
-                        #expect(hints.dictionaryMatches.isEmpty)
-                        submissions.append(hints.spellings)
-                        return .init(edits: [.init(original: "the desk", replacement: "KiteDeck")])
-                    }, cancel: {},
-                    luna: .init(
-                        request: { raw, draft, lines, words in
-                            #expect(raw == "Open Kite Desk" && draft == "Open the desk." && lines.isEmpty)
-                            #expect(words == ["Unrelated", "KiteDeck"])
-                            return .init(review: true, terms: ["KiteDeck"])
-                        }, cancel: {}, enabled: { true }))
+            request: { audio, text, hints in
+                #expect(audio == Data([1, 2, 3, 4]) && text == draft)
+                #expect(hints.dictionaryMatches.isEmpty)
+                submissions.append(hints.spellings)
+                return .init(edits: [.init(original: "Brightno", replacement: "Briteno")])
             })
-        for risk in [DictationRisk(score: 0.01, suspects: []), high] {
-            review.begin(id: "sample")
-            review.append(Data([0, 0]), id: "sample")
-            review.seal(id: "sample")
-            review.stageDraft("Open Kite Desk", id: "sample")
-            #expect(review.hasLunaDraft(id: "sample"))
-            let result = await review.finish(
-                id: "sample", text: "Open the desk.", risk: risk,
-                transcript: risk.shouldReview ? "Open Kite Desk" : nil,
-                dictionary: dictionary)
-            #expect(result.edits.count == 1)
-        }
-        #expect(submissions == [["KiteDeck"], ["KiteDeck"]])
+        let risk = DictationRisk(score: score, suspects: [])
+        review.begin(id: "sample")
+        review.append(Data([1, 2]), id: "sample")
+        review.append(Data([3, 4]), id: "sample")
+        review.seal(id: "sample")
+        #expect(!review.hasReviewDraft(id: "sample"))
+        review.stageDraft(first, id: "sample")
+        #expect(!review.hasReviewDraft(id: "other"))
+        #expect(review.hasReviewDraft(id: "sample"))
+        let result = await review.finish(
+            id: "sample", text: draft, risk: risk, transcript: risk.shouldReview ? first : nil,
+            dictionary: dictionary)
+        #expect(submissions.map { $0.sorted() } == [(["KiteDeck", "Unrelated"] + learned).sorted()])
+        #expect(!review.hasReviewDraft(id: "sample"))
+        #expect(result.edits.map(\.replacement) == ["Briteno"])
     }
 
-    @Test(arguments: [true, false], ["refer", "release", "unavailable"])
-    func exactDraftNamesSurviveLunaOmissionsAndRespectRelease(_ hasContext: Bool, _ outcome: String) async throws {
+    @Test func onlyExactWholeSavedNamesInTheDraftAreMarkedAsMatches() async throws {
         let dictionary = ProofreadingDictionary()
+        try dictionary.learn(["Luna", "Orbit", "LeafPad"])
         try dictionary.save(.init(term: "KiteDeck", enabled: true))
-        try dictionary.learn(["Luna"])
         let draft = "把Luna的更新发到KiteDeck，再核对Luna和OrbitKit。"
-        let context = hasContext ? ["OrbitKit"] : nil
-        let names = ["KiteDeck", "Luna"]
-        let release = outcome == "release"
-        let selected = outcome == "refer" ? (context ?? []) : []
-        var calls = [String]()
+        var requests = 0
         let session = AstraDictationReview.Session(
             request: { _, text, hints in
-                calls.append("audio")
+                requests += 1
                 #expect(text == draft)
-                #expect(hints.dictionaryMatches.sorted() == names)
-                #expect(hints.spellings.sorted() == names + selected)
-                #expect(hints.nearby == selected)
+                #expect(hints.spellings == dictionary.enabledSpellings)
+                #expect(hints.dictionaryMatches.sorted() == ["KiteDeck", "Luna"])
+                #expect(hints.nearby.isEmpty)
                 return .init(edits: [])
-            }, cancel: {},
-            luna: .init(
-                request: { _, text, lines, spellings in
-                    calls.append("text")
-                    #expect(text == draft && lines == (context ?? []))
-                    #expect(spellings.sorted() == (hasContext ? names : ["KiteDeck"]))
-                    if outcome == "unavailable" { return nil }
-                    return .init(review: !release, terms: selected)
-                }, cancel: {}, enabled: { true }))
+            }, cancel: {})
         let result = await AstraDictationReview.review(
-            audio: Data([0, 0]), text: draft, raw: draft, context: context, dictionary: dictionary,
-            session: session, allowAudioFallback: true, enabled: { true })
-        #expect(result.releasedByLuna == release)
-        #expect(calls == (release ? ["text"] : ["text", "audio"]))
+            audio: Data([0, 0]), text: draft, raw: "LeafPad", dictionary: dictionary,
+            session: session, enabled: { true })
+        #expect(requests == 1 && result.failure == nil && result.changeCount == 0)
     }
 
-    @Test func learnedNamesCanBeReusedWithoutSuppressingTheFastRelease() async throws {
+    @Test func aSingleRevisionCanReflowTheDraftAndCorrectProductNames() async throws {
         let dictionary = ProofreadingDictionary()
-        try dictionary.learn(["Mashreq"])
-        let review = AstraDictationReview(
-            enabled: { true },
-            prepare: {
-                .init(
-                    request: { _, _, _ in
-                        Issue.record("Luna released the draft before any audio submission")
-                        return .init(edits: [])
-                    }, cancel: {},
-                    luna: .init(
-                        request: { _, _, lines, spellings in
-                            #expect(lines.isEmpty && spellings.isEmpty)
-                            return .init(review: false, terms: [])
-                        }, cancel: {}, enabled: { true }))
-            })
-        review.begin(id: "second")
-        review.append(Data([0, 0]), id: "second")
-        review.seal(id: "second")
-        let result = await review.finish(
-            id: "second", text: "Mass Rec", risk: high, transcript: "Mass Rec", dictionary: dictionary)
-        #expect(result.releasedByLuna)
+        try dictionary.save(.init(term: "Playyy", enabled: true))
+        let draft = "嗯，第一周三不对周四上线，第二看下 Play 安卓版的谷歌商店订阅。"
+        let polished = "1. 周四上线。\n2. 看下 Playyy 安卓版的 Google Play 订阅。"
+        var submissions = [String]()
+        let session = AstraDictationReview.Session(
+            request: { _, text, hints in
+                submissions.append(text)
+                #expect(hints.spellings == ["Playyy"] && hints.dictionaryMatches.isEmpty)
+                return .init(polishedText: polished)
+            }, cancel: {})
+        let result = await AstraDictationReview.review(
+            audio: Data([0, 0]), text: draft, raw: draft, dictionary: dictionary,
+            session: session, enabled: { true })
+        #expect(submissions == [draft])
+        #expect(result.polishedText == polished && result.changeCount == 1)
+        #expect(result.edits.isEmpty)
     }
 
     @Test(arguments: [0.01, 0.9])
-    func revokingIndependentDraftReviewDuringPreparationStopsBothRequests(_ score: Double) async {
+    func revokingPermissionDuringDeferredPreparationStopsSubmission(_ score: Double) async {
         var permitted = true
         let review = AstraDictationReview(
             enabled: { true },
@@ -211,14 +112,7 @@ struct AstraDictationReviewTests {
                     request: { _, _, _ in
                         Issue.record("Unexpected audio request")
                         return .init(edits: [])
-                    },
-                    cancel: {},
-                    luna: .init(
-                        request: { _, _, _, _ in
-                            Issue.record("Unexpected quick check")
-                            return nil
-                        },
-                        cancel: {}, enabled: { true }))
+                    }, cancel: {})
             })
         review.begin(id: "one", deferPreparation: true)
         review.append(Data([0, 0]), id: "one")
@@ -229,40 +123,29 @@ struct AstraDictationReviewTests {
         #expect(result.failure == .unavailable)
     }
 
-    @Test(arguments: [false, true], ["release", "refer", "failed", "unavailable", "changed"])
-    func deferredDraftUsesLunaWithoutContextAndFallsBackOnlyAtHighRisk(_ flagged: Bool, _ outcome: String) async throws
-    {
-        final class State {
-            var calls = [String]()
-            var permitted = true
-        }
-        let state = State()
+    @Test(arguments: [0.01, 0.9])
+    func deferredDraftChecksOnlyTheDeliveredTextAndRecording(_ score: Double) async throws {
         let dictionary = ProofreadingDictionary()
         try dictionary.save(.init(term: "KiteDeck", enabled: true))
         try dictionary.learn(["Mashreq"])
+        let learning = DictionaryLearning { _, _, _ in
+            Issue.record("Private delivery cannot teach the dictionary")
+            return []
+        }
         let draft = "请查看 KiteDeck 和 Mashreq。"
         let pcm = Data([1, 2])
+        var events = [String]()
         let review = AstraDictationReview(
             enabled: { true },
             prepare: {
-                state.calls.append("prepare")
+                events.append("prepare")
                 return .init(
                     request: { audio, text, hints in
-                        #expect(audio == pcm && text == draft && hints.spellings.isEmpty)
-                        #expect(hints.dictionaryMatches.isEmpty)
-                        state.calls.append("audio")
-                        return .init(edits: [])
-                    }, cancel: {},
-                    luna: outcome == "unavailable"
-                        ? nil
-                        : .init(
-                            request: { first, text, lines, spellings in
-                                #expect(first == draft && text == draft && lines.isEmpty && spellings.isEmpty)
-                                state.calls.append("luna")
-                                if outcome == "changed" { state.permitted = false }
-                                if outcome == "failed" { return nil }
-                                return .init(review: outcome != "release", terms: [])
-                            }, cancel: {}, enabled: { true }))
+                        #expect(audio == pcm && text == draft)
+                        #expect(hints.spellings.isEmpty && hints.dictionaryMatches.isEmpty)
+                        events.append("submit")
+                        return .init(edits: [.init(original: "KiteDeck", replacement: "Brightmo")])
+                    }, cancel: { events.append("close") })
             })
         review.begin(id: "sample", deferPreparation: true) {
             Issue.record("A deferred draft must not read the screen")
@@ -270,20 +153,20 @@ struct AstraDictationReviewTests {
         }
         review.append(pcm, id: "sample")
         review.seal(id: "sample")
-        #expect(state.calls.isEmpty)
+        #expect(!review.usesFullReview && events.isEmpty)
         let result = await review.finish(
-            id: "sample", text: draft, risk: .init(score: flagged ? 0.9 : 0.01, suspects: []),
-            transcript: draft, dictionary: dictionary, learning: DictionaryLearning(), permitted: { state.permitted })
-        let failed = outcome == "failed" || outcome == "unavailable"
-        var expected = ["prepare"]
-        if outcome != "unavailable" { expected.append("luna") }
-        if outcome == "refer" || (flagged && failed) { expected.append("audio") }
-        #expect(state.calls == expected)
-        #expect(result.releasedByLuna == (outcome == "release"))
-        #expect((result.failure == .unavailable) == (outcome == "changed" || (failed && !flagged)))
+            id: "sample", text: draft, risk: .init(score: score, suspects: []), transcript: draft,
+            dictionary: dictionary, learning: learning)
+        #expect(events == ["prepare", "submit", "close"])
+        #expect(result.edits.map(\.replacement) == ["Brightmo"])
+        learning.keep("请查看 Brightmo 和 Mashreq。", in: dictionary)
+        await learning.work?.value
+        #expect(dictionary.enabledSpellings.sorted() == ["KiteDeck", "Mashreq"])
     }
 
-    @Test(arguments: ["refer", "release", "empty", "switched", "switchedDuringCheck", "revoked", "mismatch", "cancel"])
+    @Test(arguments: [
+        "matched", "unavailable", "empty", "switched", "switchedDuringCheck", "revoked", "mismatch", "cancel",
+    ])
     func deferredWindowIsLocalUntilVerifiedAndSuppliesOnlyOneUseSpellings(_ scenario: String) async throws {
         final class State {
             var current = true
@@ -297,9 +180,14 @@ struct AstraDictationReviewTests {
         let window = ["云澜🌱", "Other text", tooLong] + Array(candidates.dropFirst())
         let snapshot = TemporaryDictionary(
             enabled: { state.enabled },
-            extract: { _ in
-                Issue.record("Deferred OCR must not start a model during recording")
-                return nil
+            extractDuringRecording: false,
+            extract: { lines in
+                state.calls.append("extract")
+                #expect(lines == window)
+                if scenario == "switchedDuringCheck" { state.current = false }
+                if scenario == "revoked" { state.enabled = false }
+                if scenario == "unavailable" { return nil }
+                return ["SavedName", "Other ", tooLong, "云澜"] + candidates
             },
             read: {
                 if scenario == "empty" { return nil }
@@ -320,25 +208,15 @@ struct AstraDictationReviewTests {
                         state.calls.append("audio")
                         #expect(text == draft)
                         #expect(hints.dictionaryMatches.isEmpty && hints.nearby.isEmpty)
-                        #expect(hints.spellings == (scenario == "refer" ? Array(candidates.prefix(20)) : []))
+                        #expect(hints.spellings == (scenario == "matched" ? Array(candidates.prefix(20)) : []))
                         #expect(snapshot.lines().isEmpty)
                         return .init(edits: [.init(original: "云蓝", replacement: "云澜")])
-                    }, cancel: {},
-                    luna: .init(
-                        request: { raw, text, lines, words in
-                            state.calls.append("luna")
-                            #expect(raw == draft && text == draft && words.isEmpty)
-                            #expect(lines == (["empty", "switched"].contains(scenario) ? [] : window))
-                            if scenario == "switchedDuringCheck" { state.current = false }
-                            if scenario == "revoked" { state.enabled = false }
-                            let selected = ["SavedName", "Other ", tooLong, "云澜"] + candidates
-                            return .init(review: scenario != "release", terms: selected)
-                        }, cancel: {}, enabled: { true }))
+                    }, cancel: {})
             })
-        review.begin(id: "sample", deferPreparation: true, parallel: true, windowOnly: true) { snapshot }
+        review.begin(id: "sample", deferPreparation: true, windowOnly: true) { snapshot }
         review.append(Data([1, 2]), id: "sample")
         await snapshot.work?.value
-        #expect(!review.usingParallelReview && review.contextTrace == nil && snapshot.extraction == nil)
+        #expect(!review.usesFullReview && review.contextTrace == nil && snapshot.extraction == nil)
         review.seal(id: "sample", dictionary: dictionary, includeSaved: true) { nearby, saved in
             #expect(nearby.isEmpty && saved.isEmpty)
         }
@@ -352,10 +230,9 @@ struct AstraDictationReviewTests {
             dictionary: dictionary, learning: learning)
         if scenario == "mismatch" || scenario == "cancel" {
             #expect(state.calls.isEmpty && result.failure != nil)
-        } else if scenario == "release" {
-            #expect(state.calls == ["prepare", "luna"] && result.releasedByLuna)
         } else {
-            #expect(state.calls == ["prepare", "luna", "audio"])
+            let canExtract = !["empty", "switched"].contains(scenario)
+            #expect(state.calls == (canExtract ? ["prepare", "extract", "audio"] : ["prepare", "audio"]))
             #expect(result.edits.first?.replacement == "云澜")
         }
         #expect(snapshot.lines().isEmpty)
@@ -385,7 +262,7 @@ struct AstraDictationReviewTests {
         }
     }
 
-    @Test func completeRecordingAndLongTranscriptStayTogetherAndOnlyRiskTriggersARequest() async {
+    @Test func bothPacketShapesSubmitTheEntireLongRecordingOnce() async {
         let raw = String(repeating: "这是第一遍识别。", count: 220) + "用Runecast。"
         let draft = raw.replacingOccurrences(of: "用Runecast", with: "用 Runecast")
         let prefix = Data(repeating: 1, count: 60 * 32_000)
@@ -400,18 +277,18 @@ struct AstraDictationReviewTests {
                 #expect(transcript == draft)
                 return .init(edits: [.init(original: "Runecast", replacement: "Raycast")])
             })
-        for eligible in [false, true] {
+        for (index, flagged) in [false, true].enumerated() {
             review.begin(id: "recording")
             review.append(prefix, id: "recording")
             review.append(suffix, id: "recording")
             review.seal(id: "recording")
             review.stageDraft(draft, id: "recording")
             let result = await review.finish(
-                id: "recording", text: draft, risk: eligible ? high : .init(score: 0.1, suspects: []),
-                transcript: eligible ? raw : nil)
+                id: "recording", text: draft, risk: flagged ? high : .init(score: 0.1, suspects: []),
+                transcript: flagged ? raw : nil)
             #expect(result.failure == nil)
-            #expect(result.edits.count == (eligible ? 1 : 0))
-            #expect(calls == (eligible ? 1 : 0))
+            #expect(result.edits.count == 1)
+            #expect(calls == index + 1)
         }
     }
 
@@ -567,7 +444,7 @@ struct AstraDictationReviewTests {
         #expect(value.failure == nil && value.edits == edits && value.returnedCount == edits.count)
     }
 
-    @Test func lowClipScoreRequiresAlignedEnglishEvidenceToSubmit() async {
+    @Test func englishEvidenceChangesThePacketShapeButDoesNotGateReview() async {
         var calls = 0
         let review = AstraDictationReview(
             enabled: { true },
@@ -575,15 +452,18 @@ struct AstraDictationReviewTests {
                 calls += 1
                 return .init(edits: [])
             })
-        for evidence in [false, true] {
+        for (index, evidence) in [false, true].enumerated() {
             review.begin(id: "id")
             review.append(Data([0, 1]), id: "id")
             review.seal(id: "id")
             let risk = DictationRisk(
                 score: 0.45, suspects: evidence ? [.init(startUTF8: 4, endUTF8: 10, risk: 0.34)] : [],
                 englishTermReview: true)
-            _ = await review.finish(id: "id", text: "用 Studio", risk: risk, transcript: "用Studio")
-            #expect(calls == (evidence ? 1 : 0))
+            review.stageDraft("用Studio", id: "id")
+            #expect(risk.shouldReview == evidence)
+            let result = await review.finish(
+                id: "id", text: "用 Studio", risk: risk, transcript: evidence ? "用Studio" : nil)
+            #expect(result.failure == nil && calls == index + 1)
         }
     }
 
@@ -592,39 +472,33 @@ struct AstraDictationReviewTests {
         let choice = Authorization()
         let review = AstraDictationReview(
             enabled: { choice.allowed },
-            prepare: {
-                .init(
-                    request: { _, _, _ in
-                        Issue.record("Unexpected review")
-                        return .init(edits: [])
-                    }, cancel: {},
-                    luna: .init(
-                        request: { _, _, _, _ in
-                            Issue.record("A skipped recording must not send either draft")
-                            return .init(review: false, terms: [])
-                        }, cancel: {}, enabled: { choice.allowed }))
+            request: { _, _, _ in
+                Issue.record("Unexpected review")
+                return .init(edits: [])
             })
         for kind in [
-            "missing", "low", "badScore", "shortFrame", "empty", "late", "mismatch", "unsealed", "off",
-            "cancel",
+            "missing", "low", "unexpectedTranscript", "badScore", "badThreshold", "shortFrame",
+            "empty", "late", "mismatch", "unsealed", "off", "cancel",
         ] {
             choice.allowed = true
             review.begin(id: kind)
             if kind != "empty" { review.append(Data([0, 1]), id: kind) }
             if kind == "shortFrame" { review.append(Data([2]), id: kind) }
             if kind != "unsealed" { review.seal(id: kind) }
+            if kind == "unexpectedTranscript" { review.stageDraft("是", id: kind) }
             if kind == "late" { review.append(Data([2, 3]), id: kind) }
             if kind == "off" { choice.allowed = false }
             if kind == "cancel" { review.cancel(id: kind) }
             let risk: DictationRisk? =
                 switch kind {
                 case "missing": nil
-                case "low": .init(score: 0.1, suspects: [])
+                case "low", "unexpectedTranscript": .init(score: 0.1, suspects: [])
+                case "badThreshold": .init(score: 0.9, suspects: [], threshold: 0)
                 case "badScore": .init(score: .infinity, suspects: [])
                 default: high
                 }
             let outcome = await review.finish(
-                id: kind, text: "是", risk: risk, transcript: kind == "mismatch" ? "否" : "是")
+                id: kind, text: "是", risk: risk, transcript: kind == "low" ? nil : kind == "mismatch" ? "否" : "是")
             #expect(outcome.edits.isEmpty)
         }
     }

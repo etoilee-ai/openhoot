@@ -81,11 +81,26 @@ final class DictionaryViewTests: XCTestCase {
         "千问", "PostHog", "月白", "Claude", "OpenHoot", "青屿工作室", "飞书", "Codex",
     ]
 
-    private func makeDictionary() throws -> ProofreadingDictionary {
-        let dictionary = ProofreadingDictionary()
-        for (index, term) in Self.examples.enumerated() {
-            try dictionary.save(.init(term: term, enabled: true, source: index % 3 == 0 ? .automatic : .manual))
+    /// Load the sample list once per window so setup builds both spelling indexes only once.
+    private func makeDictionary(learned: [String] = []) throws -> ProofreadingDictionary {
+        struct Fixture: Encodable {
+            let version = 1
+            let entries: [ProofreadingDictionary.Entry]
         }
+        let home = FileManager.default.temporaryDirectory.appending(path: "dictionary-view-\(UUID())")
+        let folder = home.appending(path: "openhoot-input")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        addTeardownBlock { try FileManager.default.removeItem(at: home) }
+
+        var entries = Self.examples.enumerated().map { index, term in
+            ProofreadingDictionary.Entry(term: term, enabled: true, source: index % 3 == 0 ? .automatic : .manual)
+        }
+        entries.reverse()
+        entries.insert(contentsOf: learned.map { .init(term: $0, enabled: true, source: .automatic) }, at: 0)
+        try JSONEncoder().encode(Fixture(entries: entries)).write(to: folder.appending(path: "dictionary.json"))
+        let dictionary = ProofreadingDictionary(home: home)
+        XCTAssertNil(dictionary.loadError)
+        XCTAssertEqual(dictionary.entries, entries)
         return dictionary
     }
 
@@ -253,10 +268,9 @@ final class DictionaryViewTests: XCTestCase {
     }
 
     func testWindowFitsALargerList() async throws {
-        let dictionary = try makeDictionary()
         let teams = ["北辰", "千帆", "云深", "风铃"]
         let projects = ["Studio", "Kit", "AI", "文库", "云端", "工作室"]
-        try dictionary.learn(teams.flatMap { team in projects.map { team + $0 } })
+        let dictionary = try makeDictionary(learned: teams.flatMap { team in projects.map { team + $0 } })
         XCTAssertEqual(dictionary.entries.count, 48)
         try await checkWindow(dictionary, preview: "dictionary-window-many")
     }
@@ -312,20 +326,31 @@ final class DictionaryViewTests: XCTestCase {
         window.contentView = host
         defer { window.contentView = nil }
         host.appearance = NSAppearance(named: .aqua)
-        // The first layout can load the entire window before the usage task
-        // gets a turn. Wait for the count before traversing the accessibility tree.
-        host.layoutSubtreeIfNeeded()
+        // Wait for usage before querying the header. Walking every row for all its
+        // accessibility attributes is expensive and can mistake a term for a title.
+        let required = Set(["OpenHoot", MainSection.dictionary.title, DictionaryText.add])
+        var missing = required
+        var foundAdd = false
+        func findHeader(in node: AnyObject) {
+            guard !foundAdd || !missing.isEmpty else { return }
+            let id = node.accessibilityIdentifier?()
+            guard id?.hasPrefix("dictionary.entry.") != true else { return }
+            if id == "dictionary.add" { foundAdd = true }
+            missing.subtract(self.names(node))
+            for child in node.accessibilityChildren?() ?? [] { findHeader(in: child as AnyObject) }
+        }
         try await waitForLayout(in: host) {
-            (history.items.isEmpty || model.usage.counts.values.contains(1))
-                && accessibilityNode("dictionary.add", in: host) != nil
+            guard history.items.isEmpty || model.usage.counts.values.contains(1) else { return false }
+            if !foundAdd {
+                missing = required
+                findHeader(in: host)
+            }
+            return foundAdd
         }
         let actualCounts = model.usage.counts
         let displayed = model.rows(counts: actualCounts).map { actualCounts[$0.id, default: 0] }
         XCTAssertEqual(displayed, displayed.sorted(by: >))
-        let visible = labels(host)
-        XCTAssertTrue(visible.contains("OpenHoot"), "\(visible)")
-        XCTAssertTrue(visible.contains(MainSection.dictionary.title))
-        XCTAssertTrue(visible.contains(DictionaryText.add))
+        XCTAssertTrue(missing.isEmpty, "Missing dictionary window labels: \(missing)")
         if ProcessInfo.processInfo.environment["OPENHOOT_VIEW_PREVIEW_DIR"] != nil {
             try renderPreview(preview, in: host)
         }

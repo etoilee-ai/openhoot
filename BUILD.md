@@ -1,14 +1,13 @@
 # Build OpenHoot from source
 
-See [installation instructions](docs/guides/release-install.md) for packaged builds. To change the app or the website, start with a Git checkout. The build uses Git to identify the source revision.
+See [installation instructions](docs/guides/release-install.md) for packaged builds. To change the app, start with a Git checkout. The build uses Git to identify the source revision.
 
 ## Prerequisites
 
 | Target | Tools |
 | --- | --- |
-| Both | Git, Node.js 24 and pnpm 12.11.2, as pinned in [package.json](package.json) |
+| Workspace | Git, Node.js 24 and pnpm 12.11.2, as pinned in [package.json](package.json) |
 | Mac app, core or connectors | macOS 15 or later, the macOS SDK and Swift 6 from Xcode or its Command Line Tools, CMake 3.21 or later and `pkg-config` |
-| Website | No Mac or Swift toolchain required. The website is optional for Mac development. |
 
 If you already use Homebrew on macOS, `brew install cmake pkgconf` provides CMake and `pkg-config`. The [contributing guide](CONTRIBUTING.md#lint-and-formatting) lists tools for code checks.
 
@@ -20,7 +19,7 @@ cd openhoot
 pnpm install --frozen-lockfile
 ```
 
-Use your fork’s URL if you plan to contribute from a fork. Run the remaining commands from the repository root. One [pnpm lockfile](pnpm-lock.yaml) covers all four packages. The Mac app and its helper share one [Swift package](Package.swift).
+Use your fork’s URL if you plan to contribute from a fork. Run the remaining commands from the repository root. One [pnpm lockfile](pnpm-lock.yaml) covers all three packages. The Mac app and its helper share one [Swift package](Package.swift).
 
 ## Mac app
 
@@ -31,7 +30,7 @@ OPENHOOT_SIGN_IDENTITY=- pnpm build:desktop
 open output/OpenHoot.app
 ```
 
-The first build downloads Swift dependencies and checks the pinned source archives for [transcribe.cpp](scripts/lib/prepare-transcribe.cmake) and [llama.cpp](scripts/lib/prepare-polish.cmake). Before going offline, make sure a [compatible model](README.md#speech-models) is installed on your Mac. The website is independent of this build.
+The first build downloads Swift dependencies and checks the pinned source archives for [transcribe.cpp](scripts/lib/prepare-transcribe.cmake) and [llama.cpp](scripts/lib/prepare-polish.cmake). Before going offline, make sure a [compatible model](README.md#speech-models) is installed on your Mac.
 
 The build produces **OpenHoot Dev** in `output/OpenHoot.app` and `output/openhoot-macos-<arch>.zip` for the current architecture. The `-` selects an ad hoc signature for local use. It does not create a signing certificate or submit the app for notarization. macOS may ask for permissions again after a rebuild.
 
@@ -106,14 +105,6 @@ bash scripts/lib/swift.sh test --filter OnboardingTests
 ```
 
 Replace `OnboardingTests` with the suite you changed. The [core](packages/core/README.md) and [connectors](packages/connectors/README.md) guides cover individual build targets.
-
-## Website
-
-```sh
-pnpm dev:website
-```
-
-Open the local URL printed by Next.js. For a production build, run `pnpm build:website`. It writes to `packages/website/.next/`. The root `pnpm build` builds both products and requires macOS.
 
 ## Troubleshooting
 

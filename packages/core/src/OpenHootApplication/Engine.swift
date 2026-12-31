@@ -38,6 +38,7 @@ package final class CoreEngine {
         errorChanged: { [weak self] in self?.publishState() })
     let makeStream: @MainActor (String) throws -> any TranscriptionStream
     package var prepareIntentModel: () -> Void = {}
+    package var quickTextReady: () -> Bool = { false }
     package var prepareDictationModels: () -> Void = {}
     package var intentModelCatalogUpdate: ((ExecutorsSnapshot.ID, UUID) async throws -> IntentModelCatalogUpdate)?
     package var listIntentModels: ((ExecutorsSnapshot.ID) async throws -> [IntentModelOption])?

@@ -93,7 +93,10 @@ struct TaskScreenReaderTests {
                 Issue.record("A screen retry cannot bind a write")
                 return .unsupported
             })
-        #expect(!inserted)
+        guard case .unsupported = inserted else {
+            Issue.record("A page cannot authorize a write or paste")
+            return
+        }
     }
 
     @Test func noRetryForSensitiveOrInconclusiveFocus() async {

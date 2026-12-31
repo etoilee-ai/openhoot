@@ -21,6 +21,7 @@ extension AppController {
             // A double press can replace a provisional dictation with a task on the same microphone.
             dictationAttempt = nil
             openHootTaskWake = nil
+            taskStoppedAt = nil
             typingOpenHootTaskInput = nil
             dictation.begin(.task)
         } else if dictation.kind == .task {
@@ -187,15 +188,32 @@ extension AppController {
         // The capsule turning for this request ends as dictation's does.
         let turning = turnsFor(wakeID)
         if turning { typingOpenHootTaskInput = wakeID }
+        let stopped = taskStoppedAt.flatMap { $0.wake == wakeID ? $0.time : nil }
+        let received = ContinuousClock.now
         Task { [weak self] in
             guard let outcome = await TextInsertion.deliverTask(text, to: target), let self else { return }
             // Private copies, including unverified destinations, stay out of History.
-            if !outcome.concealed { self.openHootInputHistory.record(text, id: wakeID, countsAsDictation: false) }
+            if !outcome.concealed, outcome.countsAsDelivery {
+                if let stopped {
+                    let delivered = ContinuousClock.now
+                    InputDiagnostics.record(
+                        "task-delivery",
+                        "stop_to_text_ms=\(Int((received - stopped) / .milliseconds(1))) "
+                            + "text_to_field_ms=\(Int((delivered - received) / .milliseconds(1)))")
+                }
+                self.openHootInputHistory.record(text, id: wakeID, countsAsDictation: false)
+            }
             if self.typingOpenHootTaskInput == wakeID { self.typingOpenHootTaskInput = nil }
             let hasCapsule = turning && self.turnsFor(wakeID)
             switch outcome {
-            case .inserted, .pasteSent, .unconfirmedPaste:
+            case .inserted, .pasteSent:
                 if hasCapsule { self.dictation.hide() }
+            case .unconfirmedPaste:
+                if hasCapsule {
+                    self.dictation.show(.pasteUnconfirmed)
+                } else {
+                    self.model.inform(AppText("请检查是否已粘贴", "Check whether the text was pasted"))
+                }
             case .copied, .copiedPrivately:
                 if hasCapsule {
                     self.dictation.show(.copied)
@@ -356,14 +374,11 @@ extension AppController {
                     sensitive: privacy == .sensitive, systemAudio: systemAudio, supported: supported)
                 // Resolve both choices once. A later sign-in cannot opt a capture into sharing.
                 let microphoneInput = !sensitive && !systemAudio && microphone.isPhysicalMicrophone
-                if microphoneInput, AppPreferences.inlineDictationEnabled,
+                if microphoneInput, !self.dictation.practice, AppPreferences.caretPreviewEnabled,
                     speechModels.dictation.liveTextSpeed != .finalOnly
                 {
-                    inlineDictation = InlineDictation(origin: origin)
+                    caretDraft.begin(at: DictationCaret(origin: origin).rect)
                 }
-                let parallel =
-                    eligible && microphoneInput && AppPreferences.mayExtractVisibleBody()
-                    && AppPreferences.parallelProofreadingRequested()
                 let localRiskOnly = eligible && privacy == .unknown && origin.pid != nil
                 let useAstra = eligible && !sensitive
                 if microphoneInput, speechModels.supportsSavedVocabulary {
@@ -373,14 +388,12 @@ extension AppController {
                     astraCaptureID = self.dictation.id
                     reviewDraftPID = origin.pid
                     astraReview.begin(
-                        id: self.dictation.id, deferPreparation: localRiskOnly, origin: origin,
-                        parallel: parallel)
+                        id: self.dictation.id, deferPreparation: localRiskOnly, origin: origin)
                 }
                 client.send(
                     .dictationStart(
                         id: self.dictation.id, sensitive: sensitive, systemAudio: systemAudio,
-                        astraReview: useAstra, localRiskOnly: localRiskOnly,
-                        earlyReview: useAstra && parallel)
+                        astraReview: useAstra, localRiskOnly: localRiskOnly, earlyReview: useAstra && !localRiskOnly)
                 )
                 if systemAudio {
                     let audio = SystemDictationAudio(
@@ -479,9 +492,12 @@ extension AppController {
 
     /// `discard`: a cancelled dictation or spoken task, whose words the core drops.
     func stopCapture(tellCore: Bool, discard: Bool = false) {
+        if capturing, !dictating, !discard, let wake = openHootTaskWake {
+            taskStoppedAt = (wake, .now)
+        }
         hotkey.captureEnded()
-        if discard { discardInlineDictation() }
         if discard || !tellCore {
+            caretDraft.end()
             dictationArchive.cancel()
             cancelAstraReview()
         }
@@ -495,7 +511,7 @@ extension AppController {
             return
         }
         if dictating, capturing {
-            inlineDictation?.stopUpdating()
+            caretDraft.finishing()
             if dictation.phase == .listening {
                 let reviewing =
                     astraCaptureID == dictation.id && model.codexConnected && AppPreferences.proofreadingEnabled()
@@ -555,7 +571,7 @@ extension AppController {
     private func abandonCapture(
         tellCore: Bool, problem: AppText?, action: ActivityOverlayModel.IslandAction? = nil, discard: Bool = false
     ) {
-        discardInlineDictation()
+        caretDraft.end()
         dictationArchive.cancel()
         cancelAstraReview()
         if dictating {

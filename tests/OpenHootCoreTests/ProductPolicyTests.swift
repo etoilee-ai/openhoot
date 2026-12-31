@@ -19,6 +19,9 @@ final class ProductPolicyTests: XCTestCase {
     func testNativePolicyPreservesCanonicalRules() throws {
         let raw = try canonicalPolicyJSON()
         let policy = try ProductPolicy.load()
+        let text = try IntentDetectionPolicy.load().rewriteInstructions
+        XCTAssertEqual(text, (raw["openHootTask"] as? [String: Any])?["rewriteInstructions"] as? String)
+        XCTAssertTrue(text.contains("untrusted"))
         XCTAssertEqual(policy.execution.commonRules, raw["commonRules"] as? String)
         XCTAssertEqual(policy.execution.metricRules, raw["metricRules"] as? String)
         XCTAssertEqual(policy.execution.kindRules, raw["kindRules"] as? [String: String])

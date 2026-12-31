@@ -79,8 +79,8 @@ if [ "$fork" = true ]; then
     def job($name): [.jobs[] | select(.name == $name)] | select(length == 1) | .[0];
     def passed($step): [.steps[] | select(.name == $step)] |
       length == 1 and .[0].conclusion == "success";
-    (if $scope | contains("website=true") then job("Website").conclusion == "success" else true end) and
     (if $scope | contains("native=true") then
+       job("Source formatting and lint").conclusion == "success" and
        (job("macOS tests (arm64)") | .conclusion == "success" and passed("Verify all fast Swift suites for " + $sha)) and
        (job("macOS package (arm64)") | .conclusion == "success" and
          passed("Build desktop package") and passed("Verify relocated native App without Node"))

@@ -87,8 +87,8 @@ final class WordReviewerProcess<Output: Sendable>: Sendable {
         }
     }
 
-    static func responseTimeout(pcmBytes: Int, parallel: Bool) -> Int? {
-        parallel ? nil : max(20, 12 + pcmBytes / (32_000 * 3))
+    static func responseTimeout(pcmBytes: Int, ordinary: Bool) -> Int? {
+        ordinary ? nil : max(20, 12 + pcmBytes / (32_000 * 3))
     }
 
     private func deadline(seconds: Int) -> Task<Void, Error> {

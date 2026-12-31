@@ -57,26 +57,17 @@ extension DictationEditor {
             replacement = String(b)
             originalEnd = old.upperBound
             revisedEnd = new.upperBound
-            if let breaks = Self.lineBreaks(in: b), !breaks.isEmpty {
-                canPaste = Self.lineBreaks(in: a) == breaks
-            } else {
-                canPaste = false
-            }
+            // A polished message can add or move paragraph breaks. Only the verified
+            // paste path may carry them. Never simulate Return in a chat editor.
+            canPaste = b.contains(where: \.isNewline) && Self.pasteable(b) && Self.pasteable(a)
         }
 
-        /// A batch may enclose paragraph breaks, but the individual corrections
-        /// must not introduce, remove or change those breaks.
-        private static func lineBreaks(in text: Substring) -> [Character]? {
-            var breaks: [Character] = []
-            for char in text {
-                if char == "\n" || char == "\r\n" {
-                    breaks.append(char)
-                } else if char.isNewline || char.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
-                {
-                    return nil
-                }
+        private static func pasteable(_ text: Substring) -> Bool {
+            text.allSatisfy { char in
+                char == "\n" || char == "\r\n"
+                    || (!char.isNewline
+                        && !char.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains))
             }
-            return breaks
         }
 
         /// Keep all approved changes in one text event, including any intervening words.
@@ -118,11 +109,7 @@ extension PasteVerification {
                 unchanged(
                     expected, in: field, at: range.location, selection: NSRange(location: edit.originalEnd, length: 0))
             else { return nil }
-            if let draft = inlineDraft {
-                guard draft.text.utf16.elementsEqual(expected.utf16), await currentInline(draft) else { return nil }
-                canReplace = true
-                canUndo = true
-            } else if let method = method(field, edit: edit) {
+            if let method = method(field, edit: edit) {
                 canReplace = true
                 let inverse = DictationEditor.Edit(start: range.location, before: revised, after: expected)
                 canUndo = method == .native || inverse?.canType == true || inverse?.canPaste == true
@@ -171,14 +158,6 @@ extension PasteVerification {
             let edit = DictationEditor.Edit(start: start, before: before, after: after),
             await Self.frontmost(pid), sameEditor()
         else { return .stale }
-        if inlineDraft != nil {
-            // Proofreading and Undo use the same owned range and paste as live dictation.
-            switch await updateInline(from: before, to: after) {
-            case .verified: return .changed
-            case .posted, .uncertain: return .uncertain
-            case .rejected, .deferred: return .stale
-            }
-        }
         guard let method = method(field, edit: edit) else { return .unsupported }
         let caret = NSRange(location: edit.originalEnd, length: 0)
         guard unchanged(before, in: field, at: start, selection: caret), await Self.frontmost(pid),

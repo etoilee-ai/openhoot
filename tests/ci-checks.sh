@@ -5,9 +5,9 @@ scope() { GITHUB_EVENT_NAME=$1 bash "$ROOT/scripts/ci/check-scope.sh"; }
 expect_scope() {
   local actual
   actual=$(scope "$1")
-  [ "$actual" = "$(printf 'native=%s\nwebsite=%s' "$2" "$3")" ] || {
+  [ "$actual" = "native=$2" ] || {
     git show --oneline --stat HEAD >&2
-    printf 'Expected native=%s website=%s for %s, got %s\n' "$2" "$3" "$1" "$actual" >&2
+    printf 'Expected native=%s for %s, got %s\n' "$2" "$1" "$actual" >&2
     exit 1
   }
 }
@@ -24,31 +24,30 @@ change() {
 # An unavailable base must fail rather than producing a successful docs-only plan.
 reject scope pull_request
 change README.md docs/images/image.png .github/ISSUE_TEMPLATE/bug.yml \
-  .github/pull_request_template.md packages/core/README.md packages/website/README.md \
+  .github/pull_request_template.md packages/core/README.md \
   packages/desktop/README.md packages/connectors/README.md .agents/skills/verify-openhoot/SKILL.md
-expect_scope pull_request false false
-expect_scope push true true
-expect_scope workflow_dispatch true true
-change docs/guide.md 'packages/website/app/my page.tsx' tests/website/public.test.mjs
-expect_scope pull_request false true
+expect_scope pull_request false
+expect_scope push true
+expect_scope workflow_dispatch true
+change docs/guide.md 'docs/my page.md'
+expect_scope pull_request false
 change packages/core/src/OpenHootDomain/Rule.swift packages/desktop/app/Resources/Info.plist
-expect_scope pull_request true false
+expect_scope pull_request true
 change scripts/verify/openhoot-verify.sh scripts/verify/openhoot-ax.swift
-expect_scope pull_request true false
-git mv packages/core/src/OpenHootDomain/Rule.swift packages/website/rule.ts
+expect_scope pull_request true
+git mv packages/core/src/OpenHootDomain/Rule.swift 'docs/old rule.md'
 change
-expect_scope pull_request true true
-git rm -q packages/website/rule.ts
+expect_scope pull_request true
+git rm -q 'docs/old rule.md'
 change
-expect_scope pull_request false true
-# The public website no longer builds previews from native rendering code.
+expect_scope pull_request false
 change packages/desktop/src/OpenHootPageRendering/Rendering/HTMLDocument.swift \
   packages/desktop/src/OpenHootPresentation/ResultTabs.swift packages/desktop/src/OpenHootPresentation/ResultWindowLayout.swift
-expect_scope pull_request true false
-for path in packages/website/scripts/task.sh packages/desktop/scripts/generate.mjs \
+expect_scope pull_request true
+for path in packages/desktop/scripts/generate.mjs \
   scripts/lib/build-info.mjs tests/telemetry-catalog.json pnpm-lock.yaml .github/workflows/checks.yml unknown; do
   change "$path"
-  expect_scope pull_request true true
+  expect_scope pull_request true
 done
 
 # Run names tie the GitHub event to the lookups below, including for fork PRs.
@@ -122,8 +121,8 @@ case "$1 $2" in
     touch "$GH_FIXTURE/read-jobs"
     [ "$3" = 1 ] && jq -n --arg result "${NATIVE:-success}" --arg sha "${FULL_SHA:-$head}" \
       --arg full "${FULL:-success}" --arg package "${PACKAGE:-success}" --arg relocate "${RELOCATE:-success}" \
-      --arg build "${BUILD:-success}" --arg website "${WEBSITE:-success}" --argjson copies "${COPIES:-1}" \
-      '{jobs:[{name:"Website",conclusion:$website},{name:"macOS tests (arm64)",conclusion:$result,
+      --arg build "${BUILD:-success}" --arg quality "${QUALITY:-success}" --argjson copies "${COPIES:-1}" \
+      '{jobs:[{name:"Source formatting and lint",conclusion:$quality},{name:"macOS tests (arm64)",conclusion:$result,
           steps:[range($copies) | {name:("Verify all fast Swift suites for " + $sha),conclusion:$full}]},
         {name:"macOS package (arm64)",conclusion:$package,
           steps:[{name:"Build desktop package",conclusion:$build},
@@ -150,8 +149,7 @@ REVIEW=REVIEW_REQUIRED reject verify
 PR_SHA=stale reject verify
 AUTO=failure reject verify
 FORK=true NATIVE=skipped FILE=README.md verify
-FORK=true NATIVE=skipped FILE=packages/website/app/page.tsx verify
-FORK=true NATIVE=skipped FILE=packages/website/app/page.tsx WEBSITE=skipped reject verify
+FORK=true QUALITY=skipped reject verify
 FORK=true NATIVE=skipped PR_SHA=stale reject verify
 FORK=true NATIVE=skipped FILE=README.md PREVIOUS_FILE=packages/core/src/Rule.swift reject verify
 # A maintainer checks a fork from a trusted checkout. Only the PR head and the successful
@@ -169,7 +167,7 @@ grep -q 'Checks workflow' "$WORK/errors"
 for field in head base approval; do FORK=true CHANGED=$field reject verify; done
 for path in .github/workflows/checks.yml scripts/check.sh packages/desktop/scripts/build.sh \
   Package.swift Package.resolved tests/local-only-tests.txt tests/OpenHootPackageSmoke/main.swift \
-  packages/desktop/package.json packages/website/next.config.ts pnpm-lock.yaml .npmrc unknown; do
+  packages/desktop/package.json eslint.config.mjs pnpm-lock.yaml .npmrc unknown; do
   FORK=true FILE=$path reject verify
   grep -q 'trusted branch in this repository' "$WORK/errors"
 done

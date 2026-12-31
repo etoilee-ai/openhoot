@@ -175,6 +175,12 @@ extension CoreEngine {
         run.telemetry.started(captureID: run.captureID)
         wakeups.checkpoint(.captureStarted)
         run.stream = stream
+        if run.openHootTask {
+            stream.observeSettledDraft { [weak run] draft in
+                guard let run, run.phase == .on, !run.discarded else { return }
+                run.detection.considerTextPause(draft)
+            }
+        }
         if earlyReview, run.astraReview, !localRiskOnly, let clientCaptureID, !clientCaptureID.isEmpty {
             stream.requestReviewPrefixes { [weak self, weak run] words, endSample in
                 guard let self, let run, run === self.active, run.phase == .on, !self.closing,
@@ -329,12 +335,13 @@ extension CoreEngine {
                     var raw = DictationTranscript(text: DictationText.format(recognition), id: value.id)
                     raw.polishing = true
                     raw.recognitionMS = value.recognitionMS
+                    let risk = reviewStream?.wordReviewRisk(for: raw.text)
+                    raw.canDeliverReview = run.astraReview && risk?.isValid == true
                     if run.astraReview || run.usedDictationVocabulary {
                         clients[run.owner]?(.dictation(raw))
                     } else {
                         broadcast(.dictation(raw))
                     }
-                    let risk = reviewStream?.wordReviewRisk(for: raw.text)
                     if let polish = run.polish {
                         await finishPolish(run, value: &value, polish: polish)
                     }

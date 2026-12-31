@@ -25,6 +25,9 @@ package struct DictationTranscript: Codable, Equatable, Sendable {
     package var failed: Bool
     /// The first transcript is complete. A matching final event will follow.
     package var polishing = false
+    /// The owner may use a complete audio review before the local polish finishes.
+    /// Older helpers and incomplete recognition never grant this on a first pass.
+    package var canDeliverReview = false
     /// The original transcript was returned because the chosen polisher could not finish.
     package var polishFailed = false
     /// Unpolished first-pass words before spacing changes. Only sent to the
@@ -50,7 +53,7 @@ package struct DictationTranscript: Codable, Equatable, Sendable {
 
     private enum Key: String, CodingKey {
         case text, unconfirmed, ended, failed, polishing, polishFailed, recognitionMS, polishMS, id
-        case reviewTranscript, reviewRisk, reviewPrefix
+        case reviewTranscript, reviewRisk, reviewPrefix, canDeliverReview
     }
 
     package init(from decoder: Decoder) throws {
@@ -66,7 +69,13 @@ package struct DictationTranscript: Codable, Equatable, Sendable {
         polishMS = try box.decodeIfPresent(Int.self, forKey: .polishMS)
         failed = try box.decodeIfPresent(Bool.self, forKey: .failed) ?? false
         id = try box.decodeIfPresent(String.self, forKey: .id)
+        if isFirstPass { canDeliverReview = try box.decodeIfPresent(Bool.self, forKey: .canDeliverReview) ?? false }
         if canCarryPrefix { reviewPrefix = try box.decodeIfPresent(ReviewPrefix.self, forKey: .reviewPrefix) }
+    }
+
+    private var isFirstPass: Bool {
+        polishing && !ended && !failed && !polishFailed && id?.isEmpty == false
+            && !text.isEmpty && unconfirmed.isEmpty && reviewRisk == nil && reviewTranscript == nil
     }
 
     private var canCarryPrefix: Bool {
@@ -80,6 +89,7 @@ package struct DictationTranscript: Codable, Equatable, Sendable {
         if !unconfirmed.isEmpty { try box.encode(unconfirmed, forKey: .unconfirmed) }
         if ended { try box.encode(true, forKey: .ended) }
         if polishing { try box.encode(true, forKey: .polishing) }
+        if isFirstPass && canDeliverReview { try box.encode(true, forKey: .canDeliverReview) }
         if polishFailed { try box.encode(true, forKey: .polishFailed) }
         if failed { try box.encode(true, forKey: .failed) }
         if canCarryPrefix { try box.encodeIfPresent(reviewPrefix, forKey: .reviewPrefix) }
@@ -130,31 +140,33 @@ extension DictationTranscript {
             }
         }
 
+        /// A complete revision is distinct from individually selectable word edits.
+        package let polishedText: String?
+        /// Advisory word pairs for the strip. They never authorize an edit or count as one.
+        package private(set) var comparisonHints: [Edit] = []
+        package var changeCount: Int { polishedText == nil ? edits.count : 1 }
         package let edits: [Edit]
         package let failure: Failure?
-        /// Terminal desktop decision. No Astra edit list has been accepted.
-        package let releasedByLuna: Bool
         /// Number of pairs before local checks. Nil if no list was received.
         package let returnedCount: Int?
 
-        package static let lunaRelease = Self()
-
-        private init() {
+        package init(polishedText: String, comparisonHints: [Edit] = []) {
+            self.polishedText = polishedText
+            self.comparisonHints = comparisonHints
             edits = []
             failure = nil
-            returnedCount = nil
-            releasedByLuna = true
+            returnedCount = 1
         }
 
         package init(edits: [Edit], returnedCount: Int? = nil) {
-            releasedByLuna = false
+            polishedText = nil
             self.edits = edits
             self.returnedCount = returnedCount ?? edits.count
             failure = nil
         }
 
         package init(failure: Failure, returnedCount: Int? = nil) {
-            releasedByLuna = false
+            polishedText = nil
             edits = []
             self.failure = failure
             self.returnedCount = returnedCount

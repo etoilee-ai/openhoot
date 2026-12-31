@@ -85,6 +85,8 @@ private final class FixtureDetector: TaskDetecting {
         self.operation = operation
     }
     var configured: Bool { operation != nil || base.configured }
+    func intent(for finalSpeech: String) -> SpokenRequestIntent { base.intent(for: finalSpeech) }
+    func canFinishText(_ frame: DetectionFrame) -> Bool { operation == nil && base.canFinishText(frame) }
     var answeredRequestID: UUID? { base.answeredRequestID }
     var events: [[String: Any]] { base.events }
     var onRecovery: @MainActor (CoreProblem?) -> Void {
@@ -106,6 +108,8 @@ private final class FixtureDetector: TaskDetecting {
         currentRequest = nil
         base.reset()
     }
+    func prepare() { base.prepare() }
+    func cancelPreparation() { base.cancelPreparation() }
     func cancel(preservingCompleted: Bool) {
         currentRequest = nil
         base.cancel(preservingCompleted: preservingCompleted)

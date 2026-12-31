@@ -48,7 +48,8 @@ package enum CoreAssembly {
             config: config, policy: policy.execution, connectors: connectors, locator: locator)
         let setup = openHootTasksEnabled ? ExecutorSetup(config: config, runner: runner) : nil
         let intentModels = AgentIntentModels(config: config, runner: runner)
-        let detector = TaskDetector(config: config, log: log) {
+        let localSpeech = LocalSpeech(home: config.modelHome)
+        let detector = TaskDetector(config: config, log: log, polish: localSpeech.polishShortText) {
             guard openHootTasksEnabled else { return nil }
             return try intentModels.selection()
         }
@@ -64,7 +65,6 @@ package enum CoreAssembly {
             }
         }
         let localContext = LocalCaptureContextRepository(home: config.home)
-        let localSpeech = LocalSpeech(home: config.modelHome)
         let engine = try CoreEngine(
             config: config, detector: detector, makeDetector: { detector.sibling() },
             executor: runner,
@@ -86,6 +86,16 @@ package enum CoreAssembly {
             }, openHootTasksEnabled: openHootTasksEnabled, executorSetup: setup, followUpTasks: 10)
         if openHootTasksEnabled {
             engine.prepareIntentModel = intentModels.selectionChanged
+            engine.quickTextReady = { intentModels.quickTextReady }
+            if platform == .desktop, prewarmDictation, let setup {
+                // First-time setup can connect Codex after the helper has started.
+                let publish = setup.onChange
+                setup.onChange = { report in
+                    publish(report)
+                    intentModels.updateStandby(report)
+                }
+                intentModels.updateStandby(setup.report)
+            }
             engine.generateMeeting = intentModels.generateMeeting
             engine.listIntentModels = intentModels.availableModels
             engine.intentModelCatalogUpdate = intentModels.catalogUpdate

@@ -335,6 +335,22 @@ struct DictationKeyboardDraftTests {
         #expect(fixture.board.string(forType: .string) == "clipboard sentinel")
     }
 
+    @Test(arguments: [true, false])
+    func deliveredDraftOnlyUsesNativeReadbackForLearning(verified: Bool) async throws {
+        let fixture = Composer()
+        defer { fixture.board.releaseGlobally() }
+        let text = "试一下 Raycast。"
+        fixture.view.insertText(text, replacementRange: fixture.view.selectedRange())
+        let native = DictationEditor.local(fixture.view, start: 0) { _ in true }
+        let receipt = fixture.makeDraft().afterPaste(text, preferred: verified ? native : nil, allowed: { true })
+        let editor = try #require(receipt)
+        #expect(editor.reviewOwnDraft?() == true)
+        #expect(await editor.confirmsDraft(text) == verified)
+        fixture.view.string = ""
+        #expect(await editor.confirmsDraft(text) == false)
+        #expect(fixture.selects == 0 && fixture.copies == 0 && fixture.pastes == 0)
+    }
+
     @Test func aDifferentSelectionOrDisablingReviewCanNeverAuthorizeAnEdit() async throws {
         let fixture = Composer()
         defer { fixture.board.releaseGlobally() }

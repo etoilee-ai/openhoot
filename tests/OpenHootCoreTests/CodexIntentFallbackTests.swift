@@ -178,6 +178,32 @@ final class CodexIntentFallbackTests: XCTestCase {
         await models.shutdown()
     }
 
+    func testCancellingTaskPreparationDuringVerificationNeverStartsTheCLI() async throws {
+        let home = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let verifying = Mutex(false)
+        let finished = Mutex(false)
+        let release = DispatchSemaphore(value: 0)
+        let trust = DesktopCLITrust { _, _ in
+            verifying.withLock { $0 = true }
+            defer { finished.withLock { $0 = true } }
+            return release.wait(timeout: .now() + 2) == .success
+        }
+        let models = try intentModels(
+            home: home, trust: trust,
+            makeProcess: {
+                XCTFail("Cancelled preparation must not launch an agent")
+                return AgentProcess(wrapper: coreHelperURL())
+            })
+        let capture = try XCTUnwrap(models.selection())
+        capture.prepare()
+        try await until { verifying.withLock { $0 } }
+        capture.cancelPreparation()
+        release.signal()
+        try await until { finished.withLock { $0 } }
+        await models.shutdown()
+    }
+
     func testClosingAReplyCardDuringVerificationNeverStartsTheCLI() async throws {
         let home = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: home) }

@@ -3,7 +3,9 @@ import OpenHootConfiguration
 import OpenHootContracts
 import OpenHootExecution
 import OpenHootIntelligence
+import OpenHootPorts
 import OpenHootSupport
+import Synchronization
 import XCTest
 
 @testable import OpenHootApplication
@@ -34,6 +36,256 @@ enum IntentAgentFixture {
 
 @MainActor
 final class AgentIntentModelTests: XCTestCase {
+    // Refill and turn replies can arrive in either order. Leave the general detector's
+    // thread/start unanswered to prove it cannot hold up an already prepared rewrite.
+    private static let rewriteCLI = #"""
+        count=0
+        while IFS= read -r line; do
+            printf '%s\n' "$line" >> calls
+            id=${line#*:}
+            id=${id%%,*}
+            case "$line" in
+                *'"method":"initialized"'*) continue ;;
+                *'"method":"initialize"'*) result='{}' ;;
+                *'getAuthStatus'*) result='{"authMethod":"chatgpt"}' ;;
+                *'"method":"model'*'list"'*)
+                    result='{"data":[{"model":"gpt-6.3-luna","inputModalities":["text"],"serviceTiers":[{"id":"priority"}]}]}' ;;
+                *'"method":"thread'*'start"'*)
+                    case "$line" in *'"model":"gpt-6.3-luna"'*) ;; *) continue ;; esac
+                    count=$((count+1))
+                    result='{"isolatedDynamicTools":true,"modelProvider":"openai","serviceTier":"priority","model":"gpt-6.3-luna","thread":{"ephemeral":true,"id":"t'$count'"}}' ;;
+                *'"method":"turn'*'start"'*)
+                    thread=${line#*'"threadId":"'}
+                    thread=${thread%%\"*}
+                    echo '{"method":"item/completed","params":{"threadId":"'$thread'","item":{"type":"agentMessage","text":"Hello"}}}'
+                    echo '{"method":"turn/completed","params":{"threadId":"'$thread'","turn":{"status":"completed"}}}'
+                    continue ;;
+                *'unsubscribe'*) result='{"status":"unsubscribed"}' ;;
+                *) exit 1 ;;
+            esac
+            printf '{"id":%s,"result":%s}\n' "$id" "$result"
+        done
+        exit 0
+        """#
+
+    private func codexReport(_ config: Configuration, state: ExecutorStatus.State) throws -> ExecutorReport {
+        let path = config.home.appending(path: ".local/bin/codex").path
+        var settings = ExecutorSettings()
+        settings[.codex] = .init(path: path, verifiedAt: 1)
+        try ExecutorStore(home: config.home).save(settings)
+        return ExecutorReport(
+            preferred: .codex,
+            executors: [.init(id: .codex, state: state, path: path, saved: true, verifiedAt: 1)],
+            storageError: nil, hasExplicitPreference: true)
+    }
+
+    func testStandbyNeverSubmitsInputAndReplenishesOnlyOneEmptyRewriteThread() async throws {
+        try await withAgent(.codex, responses: [], setup: Self.rewriteCLI) { config, models in
+            let report = try self.codexReport(config, state: .unchecked)
+            models.updateStandby(report)
+            models.updateStandby(report)
+            try await until { (try? self.calls(config).count) == 5 }
+            let initial = try self.calls(config)
+            XCTAssertEqual(
+                initial.compactMap { $0["method"] as? String },
+                [
+                    "initialize", "initialized", "getAuthStatus", "model/list", "thread/start",
+                ])
+            XCTAssertNil((initial.last?["params"] as? [String: Any])?["input"])
+            for index in 1...2 {
+                let capture = try XCTUnwrap(models.selection())
+                capture.prepare()
+                defer { capture.cancelPreparation() }
+                try await until {
+                    (try? self.calls(config).filter { call in
+                        call["method"] as? String == "thread/start"
+                            && (call["params"] as? [String: Any])?["model"] == nil
+                    }.count) == index
+                }
+                let rewrite = try XCTUnwrap(capture.rewrite)
+                var reply: LocalModelReply?
+                for _ in 0..<100 {
+                    // A nil reply means this slot is still empty and no turn has been submitted.
+                    reply = try await rewrite("Translate hello")
+                    if reply != nil { break }
+                    try await Task.sleep(for: .milliseconds(3))
+                }
+                XCTAssertEqual(reply?.text, "Hello")
+            }
+            try await until {
+                guard let calls = try? self.calls(config) else { return false }
+                return calls.filter { $0["method"] as? String == "thread/unsubscribe" }.count == 2
+                    && calls.filter { $0["method"] as? String == "thread/start" }.count == 5
+            }
+            let calls = try self.calls(config)
+            XCTAssertEqual(calls.filter { $0["method"] as? String == "initialize" }.count, 1)
+            let turns = calls.filter { $0["method"] as? String == "turn/start" }
+            XCTAssertEqual(turns.compactMap { ($0["params"] as? [String: Any])?["threadId"] as? String }, ["t1", "t2"])
+            let cli = config.home.appending(path: ".local/bin/codex")
+            try IntentAgentFixture.install(at: cli, responses: [])
+            let stale = try XCTUnwrap(models.selection()?.rewrite)
+            let reply = try await stale("Never submitted")
+            XCTAssertNil(reply)
+        }
+    }
+
+    func testSpokenTaskReplacesIdleTextThreadWhileListeningWithoutASubmittedTurn() async throws {
+        var clock = ContinuousClock.now
+        let readClock = { clock }
+        try await withAgent(.codex, responses: [], setup: Self.rewriteCLI, now: readClock) { config, models in
+            XCTAssertFalse(models.quickTextReady)
+            models.updateStandby(try self.codexReport(config, state: .ready))
+            try await until { models.quickTextReady }
+            clock = clock.advanced(by: .seconds(31))
+            let capture = try XCTUnwrap(models.selection())
+            capture.prepare()
+            defer { capture.cancelPreparation() }
+            try await until {
+                guard let calls = try? self.calls(config) else { return false }
+                return models.quickTextReady && calls.filter { $0["method"] as? String == "thread/start" }.count == 3
+                    && calls.contains { $0["method"] as? String == "thread/unsubscribe" }
+            }
+            let methods = try self.calls(config).compactMap { $0["method"] as? String }
+            XCTAssertEqual(methods.filter { $0 == "initialize" }.count, 1)
+            XCTAssertFalse(methods.contains("turn/start"))
+        }
+    }
+
+    func testRewriteStandbyRequiresAConnectedDefaultCodexAndHonorsSettingsChanges() async throws {
+        try await withAgent(.codex, responses: [], setup: Self.rewriteCLI) { config, models in
+            let report = try self.codexReport(config, state: .ready)
+            XCTAssertNil(try models.selection()?.rewrite)
+            let store = IntentModelStore(home: config.home)
+            var settings = try store.load()
+            settings.codex.model = "explicit"
+            try store.save(settings)
+            models.updateStandby(report)
+            XCTAssertNil(try models.selection()?.rewrite)
+            settings.codex.model = "default"
+            try store.save(settings)
+            models.selectionChanged()
+            try await until { (try? self.calls(config).count) == 5 }
+            let old = try XCTUnwrap(models.selection()?.rewrite)
+            settings.source = .claude
+            try store.save(settings)
+            models.selectionChanged()
+            XCTAssertNil(try models.selection()?.rewrite)
+            let reply = try await old("Never submitted")
+            XCTAssertNil(reply)
+            XCTAssertEqual(try self.calls(config).count, 5)
+        }
+    }
+
+    func testOnlyASpokenTaskPreparesAnEmptyThreadAndReleaseSubmitsOnce() async throws {
+        let responses = [
+            [#"{"id":1,"result":{}}"#], [],
+            [#"{"id":2,"result":{"thread":{"id":"ready","ephemeral":true}}}"#],
+            [
+                #"{"method":"item/completed","params":{"threadId":"ready","item":{"type":"agentMessage","text":"{\"updates\":[{\"kind\":\"input\",\"key\":\"greeting\",\"title\":\"Translate\",\"result\":\"Hello\"}]}"}}}"#,
+                #"{"method":"turn/completed","params":{"threadId":"ready","turn":{"status":"completed"}}}"#,
+            ],
+            [#"{"id":4,"result":{"status":"unsubscribed"}}"#],
+        ]
+        try await withAgent(.codex, responses: responses) { config, models in
+            let detector = TaskDetector(config: config, selectLocal: models.selection)
+            let stream = TestStream()
+            let core = try CoreEngine(config: config, streamFactory: { stream }, detector: detector)
+            let client = UUID()
+            let typed = Mutex([String]())
+            core.subscribe(id: client) { event in
+                if case .openHootTaskInput(_, let text) = event { typed.withLock { $0.append(text) } }
+            }
+            @MainActor func methods() -> [String] {
+                (try? self.calls(config).compactMap { $0["method"] as? String }) ?? []
+            }
+            core.send(id: client, command: .dictationStart(id: nil))
+            try await until { stream.started }
+            core.send(id: client, command: .dictationDiscard)
+            try await until { core.active?.phase == .off }
+            XCTAssertTrue(methods().isEmpty)
+            core.send(id: client, command: .openHootTaskStart())
+            try await until { methods().count >= 3 }
+            XCTAssertEqual(methods(), ["initialize", "initialized", "thread/start"])
+            let thread = try XCTUnwrap(self.calls(config).last?["params"] as? [String: Any])
+            XCTAssertEqual(thread["ephemeral"] as? Bool, true)
+            XCTAssertEqual(thread["isolatedDynamicTools"] as? Bool, true)
+            XCTAssertEqual(thread["sandbox"] as? String, "read-only")
+            XCTAssertNil(thread["input"])
+            XCTAssertEqual((thread["dynamicTools"] as? [String])?.count, 0)
+            let flags = try String(contentsOf: config.home.appending(path: "runtime/intent/arguments"), encoding: .utf8)
+            for flag in ["features.plugins=false", "mcp_servers={}", "features.shell_tool=false"] {
+                XCTAssertTrue(flags.contains(flag))
+            }
+            stream.emit("用英文写你好")
+            XCTAssertTrue(typed.withLock({ $0.isEmpty }))
+            core.send(id: client, command: .captureStop)
+            try await until { methods().last == "thread/unsubscribe" && !typed.withLock({ $0.isEmpty }) }
+            XCTAssertEqual(typed.withLock { $0 }, ["Hello"])
+            XCTAssertEqual(
+                methods(), ["initialize", "initialized", "thread/start", "turn/start", "thread/unsubscribe"])
+            let turn = try XCTUnwrap(self.calls(config).dropFirst(3).first?["params"] as? [String: Any])
+            XCTAssertEqual(turn["threadId"] as? String, "ready")
+            XCTAssertEqual(turn["serviceTier"] as? String, "fast")
+            XCTAssertEqual(turn["effort"] as? String, "low")
+            await core.shutdown()
+        }
+    }
+
+    func testDiscardReleasesTheEmptyThreadAndKeepsCodexReadyForTheNextTask() async throws {
+        let responses = [
+            [#"{"id":1,"result":{}}"#], [],
+            [#"{"id":2,"result":{"thread":{"id":"unused","ephemeral":true}}}"#],
+            [#"{"id":3,"result":{"status":"unsubscribed"}}"#],
+            [#"{"id":4,"result":{"thread":{"id":"next","ephemeral":true}}}"#],
+            [
+                #"{"method":"item/completed","params":{"threadId":"next","item":{"type":"agentMessage","text":"ok"}}}"#,
+                #"{"method":"turn/completed","params":{"threadId":"next","turn":{"status":"completed"}}}"#,
+            ],
+            [#"{"id":6,"result":{"status":"unsubscribed"}}"#],
+        ]
+        try await withAgent(.codex, responses: responses) { config, models in
+            let first = try XCTUnwrap(models.selection())
+            first.prepare()
+            try await until { (try? self.calls(config).count) == 3 }
+            first.cancelPreparation()
+            try await until { (try? self.calls(config).count) == 4 }
+            let second = try XCTUnwrap(models.selection())
+            second.prepare()
+            let reply = try await second.respond(["next request"])
+            XCTAssertEqual(reply.text, "ok")
+            try await until { (try? self.calls(config).count) == 7 }
+            let calls = try self.calls(config)
+            XCTAssertEqual(
+                calls.compactMap { $0["method"] as? String },
+                [
+                    "initialize", "initialized", "thread/start", "thread/unsubscribe",
+                    "thread/start", "turn/start", "thread/unsubscribe",
+                ])
+            XCTAssertEqual(
+                calls.compactMap { ($0["params"] as? [String: Any])?["threadId"] as? String },
+                ["unused", "next", "next"])
+        }
+    }
+
+    func testClaudePreparesOnlyInitializationBeforeTheRequest() async throws {
+        let responses = [
+            [
+                #"{"type":"control_response","response":{"request_id":"init","subtype":"success","response":{"fast_mode_state":"on"}}}"#
+            ],
+            [#"{"type":"result","subtype":"success","is_error":false,"result":"ok"}"#],
+        ]
+        try await withAgent(.claude, responses: responses) { config, models in
+            let capture = try XCTUnwrap(models.selection())
+            capture.prepare()
+            capture.prepare()
+            try await until { (try? self.calls(config).count) == 1 }
+            XCTAssertEqual(try self.calls(config).first?["type"] as? String, "control_request")
+            let reply = try await capture.respond(["sample"])
+            XCTAssertEqual(reply.text, "ok")
+            XCTAssertEqual(try self.calls(config).compactMap { $0["type"] as? String }, ["control_request", "user"])
+        }
+    }
+
     func testOnlyExplicitCardActionsCanReplaceTheTranscript() {
         let confirm = ReviewSpeechCard(kind: .confirmation, text: "Send this message?")
         let waiting = ReviewSpeechCard(kind: .question, text: "Wait?", options: ["Keep waiting", "Cancel task"])
@@ -244,14 +496,15 @@ final class AgentIntentModelTests: XCTestCase {
     }
 
     private func withAgent(
-        _ agent: IntentModelSettings.Source, responses: [[String]],
+        _ agent: IntentModelSettings.Source, responses: [[String]], setup: String = "",
+        now: @escaping () -> ContinuousClock.Instant = { .now },
         test: (Configuration, AgentIntentModels) async throws -> Void
     ) async throws {
         let home = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: home) }
         let bin = home.appending(path: ".local/bin")
         try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
-        try IntentAgentFixture.install(at: bin.appending(path: agent.rawValue), responses: responses)
+        try IntentAgentFixture.install(at: bin.appending(path: agent.rawValue), responses: responses, setup: setup)
         let config = try Configuration(environment: [
             "OPENHOOT_HOME": home.path, "HOME": home.path, "PATH": "/usr/bin:/bin", "OPENHOOT_TRACE_REQUESTS": "1",
         ])
@@ -262,7 +515,7 @@ final class AgentIntentModelTests: XCTestCase {
         let runner = AgentRunner(
             config: config, policy: try ProductPolicy.load().execution, locator: locator, systemProxy: { .none })
         let models = AgentIntentModels(
-            config: config, runner: runner, makeProcess: { AgentProcess(wrapper: coreHelperURL()) })
+            config: config, runner: runner, now: now, makeProcess: { AgentProcess(wrapper: coreHelperURL()) })
         do {
             try await test(config, models)
         } catch {

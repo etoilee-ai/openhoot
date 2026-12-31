@@ -18,7 +18,7 @@ package enum AppPreferences {
 
         /// Only the all-fields switch opted into drafts in unverified and password fields.
         package init(choice: String?, liveText: Bool) {
-            // The old "cursor" preview never authorized typing into another app.
+            // Keep the retired mouse pointer option on the waveform default.
             if let choice {
                 self = Self(rawValue: choice) ?? .voice
             } else {
@@ -27,7 +27,7 @@ package enum AppPreferences {
         }
     }
 
-    package static var inlineDictationEnabled: Bool {
+    package static var caretPreviewEnabled: Bool {
         UserDefaults.standard.string(forKey: speakingDisplayKey) == SpeakingDisplay.cursor.rawValue
     }
 
@@ -66,26 +66,23 @@ package enum AppPreferences {
         proofreadingEnabled(in: defaults) && defaults.bool(forKey: lunaDictationReviewKey)
     }
 
-    /// DesktopLaunch verifies the packaged environment and bundle identity before capture.
-    /// Preview includes visible context in Luna proofreading on every launch.
+    /// Only packaged release channels support visible context and automatic learning.
     package static func supportsVisibleContext(in bundle: Bundle = .main) -> Bool {
-        bundle.object(forInfoDictionaryKey: "OpenHootEnvironment") as? String == "preview"
-    }
-
-    /// Explicit local Preview opt-in. The normal release keeps the text gate before audio.
-    package static func parallelProofreadingRequested(in defaults: UserDefaults = .standard, bundle: Bundle = .main)
-        -> Bool
-    {
-        supportsVisibleContext(in: bundle) && defaults.bool(forKey: "openhoot.parallelProofreading")
+        switch bundle.object(forInfoDictionaryKey: "OpenHootEnvironment") as? String {
+        case "production", "preview": true
+        default: false
+        }
     }
 
     package static func mayExtractVisibleBody(in defaults: UserDefaults = .standard, bundle: Bundle = .main) -> Bool {
         supportsVisibleContext(in: bundle) && mayReviewWithLuna(in: defaults)
     }
 
-    /// A local Preview trial. Never enable window sharing for ordinary launches.
+    /// Preserve an explicit choice to restrict text recognition to the editor column.
     package static func mayReadFrontWindow(in defaults: UserDefaults = .standard, bundle: Bundle = .main) -> Bool {
-        mayExtractVisibleBody(in: defaults, bundle: bundle) && defaults.bool(forKey: "openhoot.windowOCR")
+        guard mayExtractVisibleBody(in: defaults, bundle: bundle) else { return false }
+        let key = "openhoot.windowOCR"
+        return defaults.object(forKey: key) == nil || defaults.bool(forKey: key)
     }
 
     package static func autoReplaceAstra(in defaults: UserDefaults = .standard) -> Bool {

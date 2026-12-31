@@ -247,6 +247,10 @@ final class DictationPolishTests: XCTestCase {
             XCTAssertNil(raw.value?.reviewTranscript)
             XCTAssertNil(raw.value?.reviewRisk)
             XCTAssertEqual(
+                raw.value?.canDeliverReview == true, active && !["missing", "partial"].contains(mode), mode)
+            XCTAssertFalse(otherDraft.value?.canDeliverReview == true)
+            XCTAssertFalse(ended.value?.canDeliverReview == true)
+            XCTAssertEqual(
                 Array(stream.scoredDrafts.dropFirst(scored)), active && mode != "partial" ? ["测试 ASR 一下。"] : [], mode)
             let eligible = active && !["partial", "empty"].contains(mode)
             XCTAssertEqual(ended.value?.reviewRisk, eligible ? stream.reviewRisk : nil, mode)
@@ -835,6 +839,7 @@ final class DictationPolishTests: XCTestCase {
         XCTAssertEqual(raw.value?.text, "明天 3 点")
         XCTAssertEqual(raw.value?.recognitionMS, 123)
         XCTAssertEqual(raw.value?.ended, false)
+        XCTAssertEqual(raw.value?.canDeliverReview, astra)
         core.send(id: other, command: .cancelFinishingDictation(id: "mine"))
         core.send(id: owner, command: .cancelFinishingDictation(id: "stale"))
         try await Task.sleep(for: .milliseconds(20))

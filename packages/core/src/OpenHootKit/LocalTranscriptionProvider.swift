@@ -229,11 +229,12 @@ package actor LocalTranscriptionProvider {
 
     /// Read the newest complete prefix atomically with the events from this same decoder push.
     package func pushWithReview(_ pcm: Data, to id: UUID) throws
-        -> (events: [LiveSegmentEvent], prefix: (text: String, endSample: Int)?)
+        -> (events: [LiveSegmentEvent], prefix: (text: String, endSample: Int)?, settledDraft: String?)
     {
         let events = try push(pcm, to: id)
         let track = sessions[id]?.transcriber as? DictationTrackTranscriber
-        return (events, track?.takeReviewPrefix())
+        let live = sessions[id]?.transcriber as? AudioStreamTranscriber
+        return (events, track?.takeReviewPrefix(), live?.settledDraft)
     }
 
     package func finish(_ id: UUID) throws -> [LiveSegmentEvent] {

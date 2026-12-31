@@ -40,6 +40,11 @@ package struct DictationRisk: Codable, Equatable, Sendable {
     /// Frozen selective operating point of the first-pass Qwen error detector.
     package static let reviewThreshold = 0.6391434499231643
 
+    /// Both sides of the threshold are eligible for audio review.
+    package var isValid: Bool {
+        (0...1).contains(score) && (threshold.map { $0 > 0 && $0 <= 1 } ?? true)
+    }
+
     package var shouldReview: Bool {
         guard (0...1).contains(score) else { return false }
         if let threshold { return threshold > 0 && threshold <= 1 && score >= threshold }

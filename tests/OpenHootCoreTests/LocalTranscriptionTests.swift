@@ -2377,6 +2377,25 @@ final class LocalTranscriptionTests: XCTestCase {
             .utteranceEnded(0..<41_600))
     }
 
+    func testQuickTextPauseRequiresSilenceAndAStableDecodeCoveringTheLastVoice() {
+        var segmenter = SpeechSegmenter(frameSamples: 320, maxSamples: 400_000, minimumPauseMS: 1_500)
+        func feed(_ probability: Float, _ count: Int, through end: Int) {
+            XCTAssertTrue(segmenter.accept(Array(repeating: probability, count: count), through: end).isEmpty)
+        }
+        feed(1, 100, through: 32_000)
+        feed(0, 47, through: 47_040)
+        XCTAssertFalse(segmenter.quietAfterDraft(decodedThrough: 32_000, unchangedSince: 32_000))
+        feed(0, 1, through: 47_360)
+        XCTAssertFalse(segmenter.quietAfterDraft(decodedThrough: 31_999, unchangedSince: 31_999))
+        XCTAssertFalse(segmenter.quietAfterDraft(decodedThrough: 47_000, unchangedSince: 47_000))
+        XCTAssertTrue(segmenter.quietAfterDraft(decodedThrough: 32_000, unchangedSince: 32_000))
+        feed(1, 2, through: 48_000)
+        XCTAssertFalse(segmenter.quietAfterDraft(decodedThrough: 48_000, unchangedSince: 32_000))
+        feed(0, 48, through: 63_360)
+        XCTAssertFalse(segmenter.quietAfterDraft(decodedThrough: 32_000, unchangedSince: 32_000))
+        XCTAssertTrue(segmenter.quietAfterDraft(decodedThrough: 48_000, unchangedSince: 48_000))
+    }
+
     func testDictationGivesAShortPhraseItsFullPauseAfterAContextBoundary() {
         let frame = 160
         var segmenter = SpeechSegmenter(frameSamples: frame, maxSamples: 32_000, dictation: true)

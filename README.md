@@ -37,7 +37,7 @@ Click in an email, note or chat. Hold <kbd>Right ⌥ Option</kbd> to speak and r
 
 In the demo, the speaker says **“It works well with Raycast and Alfred.”** The first draft gets the app’s name wrong. [Cloud proofreading](docs/guides/usage.md#proofreading) checks the recording and changes ~~Rekrist~~ to **Raycast**.
 
-OpenHoot can correct names, brands and technical terms, including English names in Chinese speech. In supported editors, it applies corrections automatically. To restore the draft, click **Undo** within five seconds, before you type again. You decide when to send.
+If proofreading finishes first and automatic replacement is on, OpenHoot inserts the finished text directly. If the local draft appears first, you can send it right away or wait for proofreading to correct names and technical terms, remove false starts and organize the message into paragraphs. In supported editors, OpenHoot applies the revision automatically and highlights corrected words. When the strip shows word corrections, click **Undo** within five seconds, before typing again, to restore the draft. Formatting changes alone stay silent.
 
 <details>
 <summary>Cloud proofreading requirements and privacy</summary>
@@ -50,7 +50,7 @@ Codex can send [audio and text to OpenAI](#privacy) and use subscription credits
 
 ### More ways to dictate
 
-- [**While you speak**](docs/guides/usage.md#live-text) lets you keep just the waveform at the bottom, preview words there or type live drafts at the caret in supported text fields.
+- [**While you speak**](docs/guides/usage.md#live-text) lets you keep just the waveform at the bottom, preview words there or see a floating draft below the text cursor in supported editors.
 - [**Local polish**](docs/guides/usage.md#polish) can remove repetitions and add punctuation. “Meet me at at three” becomes “Meet me at three.”
 - [**Include system audio in dictation**](docs/guides/usage.md#microphone-and-system-audio) captures both sides of a call. With speech from other apps, OpenHoot labels your microphone `You` and the other apps `Them`. Get everyone’s permission first.
 
@@ -122,17 +122,17 @@ OpenHoot transcribes your request on your Mac and passes it to Codex or Claude C
 
 ## Privacy
 
-**Transcription and polish run on your Mac.** [Proofreading](docs/guides/usage.md#proofreading) is on by default, including [in fields OpenHoot can’t read back](docs/guides/usage.md#proofreading-without-readback). Without a Codex connection, dictation stays local.
+**Transcription and optional local polish run on your Mac.** [Proofreading](docs/guides/usage.md#proofreading) is on by default, including [in fields OpenHoot can’t read back](docs/guides/usage.md#proofreading-without-readback). Without a Codex connection, dictation stays local.
 
-With proofreading enabled, Codex can send Luna the first transcript and inserted draft for a text check, even if local recognition is confident. For an ordinary field, Luna also receives every enabled manual spelling in your [dictionary](docs/guides/usage.md#dictionary).
+**With proofreading enabled, Codex can send microphone audio and the transcript to OpenAI while you speak.** In ordinary fields, Astra reviews the first transcript while OpenHoot prepares your local draft. For longer dictations, review can start with stable sections before you release the shortcut. Each request can use subscription credits. Cancelling the recording or a failed paste cannot recall audio or text already sent.
 
-**Preview can send visible text to OpenAI without redaction.** By default it reads above a verified field. The optional whole-window OCR trial also covers the window title, sidebars, other chat previews and existing drafts. This text may contain private messages, passwords or verification codes. Screen images stay on your Mac. With a separate context check, text may be sent while you speak, even if you cancel later.
+In ordinary fields, Astra also receives every enabled [dictionary spelling](docs/guides/usage.md#dictionary), including automatically added names, and up to 20 nearby names available at review time. OpenHoot excludes aliases and disabled entries from the dictionary list. Astra receives no surrounding lines from the screen.
 
-By default, Luna decides whether Astra needs to check the microphone recording, final draft and selected spellings. If Luna is unavailable, only a locally flagged draft can trigger audio review. The optional [parallel proofreading experiment](docs/guides/usage.md#proofreading) can send audio to Astra before Luna decides, including while you speak.
+**Stable and Preview can send visible text to OpenAI without redaction.** By default, OpenHoot uses local text recognition (OCR) for Luna proofreading when Screen Recording is authorized. It reads the entire window where you started dictating. This can include the title, sidebars, other chat previews and existing drafts. If capture is unavailable or returns no text, OpenHoot can read the column above a verified field through Accessibility. This text may contain private messages, passwords or verification codes. Screen images stay on your Mac. In ordinary fields, OpenHoot can send text to Luna to find names while you speak, even if you cancel later.
 
-In Preview, OpenHoot can send **the full text you keep** and candidate spellings to Luna in a separate background request after audio review. Luna identifies names specific to you or your work for your local dictionary. Each request can use subscription credits. Turn off **Enable proofreading** to stop proofreading and automatic additions. OpenHoot skips detected password fields and recordings that include system audio.
+A separate background request can send **the full text you keep** and candidate spellings to Luna to identify names for your dictionary. Turn off **Enable proofreading** to stop proofreading, context requests and automatic additions. OpenHoot skips detected password fields, secure input and recordings that include system audio.
 
-OpenHoot can send text and audio even if it cannot confirm the paste. In an unidentified field the check starts after the paste command and skips saved spellings. Only the [whole-window OCR trial](docs/guides/usage.md#dictionary) can supply screen text there. History and learning stay off. Replacement and undo require an exact match.
+In an [unidentified field](docs/guides/usage.md#proofreading-without-readback), OpenHoot checks the destination after paste and skips saved spellings, History and learning. Only whole-window OCR can send recognized text to Luna after those checks to find names for this review. If extraction fails, Astra can still check the draft and recording. Replacement and undo require an exact match.
 
 **Upgrading?** If your installation already received the one-time proofreading default, this update keeps your choice. Otherwise, OpenHoot turns proofreading on once, even if you previously turned it off. For offline dictation, turn off **Settings → Capture → Enable proofreading** before dictating. You can do this while disconnected.
 
@@ -150,7 +150,7 @@ The website counts visits and download requests without analytics cookies.
 
 ## Development
 
-[Build the Mac app](BUILD.md) or run it with `pnpm dev`. The [website](packages/website/README.md#local-development) runs separately with `pnpm dev:website`. Its [demo](docs/design/homepage.md) uses scripted examples.
+[Build the Mac app](BUILD.md) or run it with `pnpm dev`. The [public demo](https://openhoot.ai/#demo) uses scripted examples.
 
 - Find the code in the [workspace map](docs/architecture/system.md#workspace-layout) and [documentation index](docs/README.md).
 - Before [contributing](CONTRIBUTING.md), run [focused checks](CONTRIBUTING.md#run-focused-checks) and relevant [manual tests](docs/guides/validation.md).

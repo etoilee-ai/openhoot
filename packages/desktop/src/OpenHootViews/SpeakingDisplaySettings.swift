@@ -42,7 +42,7 @@ extension AppPreferences.SpeakingDisplay {
         switch self {
         case .voice: L10n.text("底部仅显示声波", "Waveform at the bottom")
         case .bottom: L10n.text("底部显示文字", "Text at the bottom")
-        case .cursor: L10n.text("光标处输入文字", "Type at the caret")
+        case .cursor: L10n.text("光标下方显示文字", "Text below the cursor")
         }
     }
 
@@ -56,9 +56,9 @@ extension AppPreferences.SpeakingDisplay {
                     + "drafts may also include speech from other apps.")
         case .cursor:
             L10n.text(
-                "OpenHoot 会边听边将草稿写入支持的输入框，其他应用可能读到草稿。输入框不支持时，底部仅显示声波，不写入草稿。",
-                "OpenHoot writes drafts directly into supported fields as you speak. Other apps may read them. "
-                    + "In unsupported fields, only the waveform appears at the bottom.")
+                "草稿显示在文字光标下方，停录后再输入。无法定位光标时，底部仅显示声波。",
+                "Drafts appear below the text cursor until you stop speaking. "
+                    + "If the cursor is unavailable, only the waveform appears.")
         }
     }
 }
@@ -122,7 +122,12 @@ private struct SpeakingPictures: View {
                             .scaleEffect(scale, anchor: .bottom)
                             .frame(width: width, height: height, alignment: .bottom)
                             .overlay(alignment: .top) {
-                                if option == .cursor { SpeakingField(words: words).padding(.top, 10) }
+                                if option == .cursor {
+                                    let previous = preview.step == 0 ? "" : phrases[preview.step - 1]
+                                    SpeakingField(
+                                        confirmed: previous, provisional: String(words.dropFirst(previous.count))
+                                    ).padding(.top, 8)
+                                }
                             }
                     }
                 }
@@ -134,17 +139,21 @@ private struct SpeakingPictures: View {
 }
 
 private struct SpeakingField: View {
-    let words: String
+    let confirmed: String
+    let provisional: String
 
     var body: some View {
-        HStack(spacing: 1) {
-            Text(verbatim: words).font(.system(size: 13)).lineLimit(1)
-            Rectangle().fill(Color.blue).frame(width: 1.5, height: 16)
-        }
-        .padding(.horizontal, 10)
-        .frame(maxWidth: 140, minHeight: 30, alignment: .leading)
-        .background(MainTheme.panel, in: RoundedRectangle(cornerRadius: 7))
-        .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(MainTheme.strongLine) }
+        RoundedRectangle(cornerRadius: 7).fill(MainTheme.panel)
+            .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(MainTheme.line) }
+            .frame(maxWidth: 140, minHeight: 24, maxHeight: 24)
+            .overlay(alignment: .leading) {
+                Rectangle().fill(Color.blue).frame(width: 1.5, height: 14).padding(.leading, 14)
+            }
+            .overlay(alignment: .topLeading) {
+                if let draft = CaretDraft(confirmed: confirmed, provisional: provisional) {
+                    CaretDraftBubble(draft: draft, fontSize: 12).offset(y: 16)
+                }
+            }
     }
 }
 

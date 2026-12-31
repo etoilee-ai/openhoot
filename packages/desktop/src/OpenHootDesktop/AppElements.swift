@@ -211,6 +211,8 @@ enum ElementOutcome: Sendable {
 
 /// Text typed through Accessibility, which native text fields take without the app in front.
 enum FieldTyping: Sendable {
+    /// No write was attempted. The caller can check whether this editor accepts a paste instead.
+    case requiresPaste
     /// The focused element does not take text this way, and nothing changed.
     case unsupported
     /// The field may have changed. Only an accepted write with the expected length and cursor is confirmed.
@@ -730,12 +732,13 @@ final class AppElements: @unchecked Sendable {
     /// The caller supplies the exact control and can recheck it after the blocking metadata reads.
     func insert(_ text: String, into field: AXUIElement, when verified: () -> Bool) -> FieldTyping {
         let typed = text.utf16.count
-        guard string(field, kAXSubroleAttribute) != kAXSecureTextFieldSubrole,
-            field.isAttributeSettable(kAXSelectedTextAttribute), case .native = ancestry(of: field),
+        guard string(field, kAXSubroleAttribute) != kAXSecureTextFieldSubrole else { return .unsupported }
+        guard field.isAttributeSettable(kAXSelectedTextAttribute), case .native = ancestry(of: field),
             let length = textLength(field), length <= Int.max - typed, let selection = selectedRange(field),
             selection.location >= 0, selection.length >= 0, selection.length <= length,
-            selection.location <= length - selection.length, verified()
-        else { return .unsupported }
+            selection.location <= length - selection.length
+        else { return .requiresPaste }
+        guard verified() else { return .unsupported }
         let status = AXUIElementSetAttributeValue(field, kAXSelectedTextAttribute as CFString, text as CFString)
         return .result(
             status: status, typed: typed, length: length, selection: selection, now: textLength(field),
