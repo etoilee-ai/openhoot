@@ -339,7 +339,8 @@ import XCTest
         intent.fetchCatalog = { _, _ in [.init(id: "default", name: "Default")] }
         let main = MainWindowView(
             model: overlay, state: state, details: CaptureDetailStore(port: 0, resolvePort: { nil }),
-            inputDevices: AudioInputDevices(), hotkey: HotkeyMonitor(defaults: defaults),
+            inputDevices: AudioInputDevices(snapshot: .init(devices: [], defaultID: nil)),
+            hotkey: HotkeyMonitor(defaults: defaults),
             recordActions: RecordActions(), meetings: meetings.windows,
             speechModels: models,
             intentModels: intent, agents: InstalledAgents(home: home, application: { _ in nil }),
