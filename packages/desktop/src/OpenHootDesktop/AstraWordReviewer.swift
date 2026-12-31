@@ -492,7 +492,8 @@ struct AstraWordReviewExchange {
             return try Self.corrections(reply, draft: draft, context: context, spellings: spellings)
         }
         let result = try Self.decision(reply, correcting: false)
-        let terms = Self.groundedNames(result.names ?? [], context: context, spellings: spellings)
+        // Only the unidentified-field route limits this list to audio hints.
+        let terms = Self.groundedNames(result.names ?? [], context: context, spellings: spellings, limit: 20)
         return .init(review: result.review, terms: terms, privateNames: terms.filter(result.privateNames.contains))
     }
 
@@ -588,15 +589,21 @@ struct AstraWordReviewExchange {
             review: review, names: names, entries: edits ?? [], privateNames: Set(privateNames ?? []))
     }
 
-    private static func groundedNames(_ names: [String], context: [String], spellings: [String]) -> [String] {
+    private static func groundedNames(
+        _ names: [String], context: [String], spellings: [String], limit: Int = .max
+    ) -> [String] {
+        guard !names.isEmpty else { return [] }
+        let saved = Set(spellings.map { Data($0.utf8) })
+        var seen = Set<String>()
         var accepted = [String]()
         for name in names {
-            guard validSpelling(name), !accepted.contains(name),
-                spellings.contains(where: { $0.utf8.elementsEqual(name.utf8) })
-                    || context.contains(where: { $0.range(of: name, options: .literal) != nil })
+            guard validSpelling(name),
+                saved.contains(Data(name.utf8))
+                    || context.contains(where: { $0.range(of: name, options: .literal) != nil }),
+                seen.insert(name).inserted
             else { continue }
             accepted.append(name)
-            if accepted.count == 20 { break }
+            if accepted.count == limit { break }
         }
         return accepted
     }

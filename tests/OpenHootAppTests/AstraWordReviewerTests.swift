@@ -804,6 +804,21 @@ struct LunaWordReviewerTests {
         #expect(instructions.contains(#""privateNames":["#) && !instructions.contains(#""privateNames":[]"#))
     }
 
+    @Test func savedSpellingsCannotCrowdOutANewPersonalNameOnRelease() throws {
+        let saved = (1...20).map { "Project\($0)" }
+        let names = saved + ["Mira Chen"]
+        let reply = try JSONSerialization.data(
+            withJSONObject: [
+                "edits": [], "candidates": names + ["Missing"], "privateNames": ["Mira Chen", "Missing"], "review": 0,
+            ] as Frame)
+        let result = try AstraWordReviewExchange.corrections(
+            String(decoding: reply, as: UTF8.self), draft: names.joined(separator: "、"),
+            context: ["请联系 @Mira Chen"], spellings: saved)
+        #expect(!result.review && result.edits.isEmpty)
+        #expect(result.terms == names)
+        #expect(result.privateNames == ["Mira Chen"])
+    }
+
     @Test func unchangedMentionsCanBeReturnedAlongsideEditsInEitherOrder() throws {
         let lines = [#"@Mera and Team [A] at "Nook"."#]
         for reply in [
