@@ -165,7 +165,6 @@ final class TemporaryDictionary {
     typealias Extract = @MainActor ([String]) async -> [String]?
     private enum ExtractionState { case idle, preparing, submitted }
     private var extractionState = ExtractionState.idle
-    private var reviewDeadline: Task<Void, Error>?
     private let prepareExtraction: @MainActor () -> Void
     private let cancelExtraction: @MainActor () -> Void
     private let extract: Extract?
@@ -284,7 +283,6 @@ final class TemporaryDictionary {
     private func stopExtraction() {
         guard extractionState != .idle else { return }
         extractionState = .idle
-        reviewDeadline?.cancel()
         extraction?.cancel()
         cancelExtraction()
     }
@@ -303,7 +301,6 @@ final class TemporaryDictionary {
             self?.trace?.entry.extraction = "pending"
             let names = await extract(reading.lines)
             self?.extractionState = .idle
-            self?.reviewDeadline?.cancel()
             guard !Task.isCancelled, enabled(), reading.mayUse(), let self else { return }
             extracted = names
             let ms = (DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
@@ -397,26 +394,6 @@ final class TemporaryDictionary {
 
     var current: Bool { verified && enabled() && reading?.mayUse() == true }
     var candidates: [String]? { current ? extracted : nil }
-
-    /// Only the post-paste review waits. A timeout leaves the original extraction
-    /// alone and never submits another turn or changes the local transcript.
-    func waitForSubmittedExtraction<C: Clock>(since paste: C.Instant, using clock: C) async
-    where C.Duration == Duration {
-        let deadline = paste.advanced(by: .milliseconds(1_500))
-        guard sealed, extractionState == .submitted, current, !Task.isCancelled, clock.now < deadline else { return }
-        trace?.timing.mark("hintWaitStart")
-        let timer = Task { try await clock.sleep(until: deadline, tolerance: nil) }
-        reviewDeadline = timer
-        defer {
-            reviewDeadline = nil
-            trace?.timing.mark("hintWaitEnd")
-        }
-        await withTaskCancellationHandler {
-            _ = await timer.result
-        } onCancel: {
-            timer.cancel()
-        }
-    }
 
     /// A deferred window uses only the frame already captured for this recording.
     func verifiedLines() async -> [String] {

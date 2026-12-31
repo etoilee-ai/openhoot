@@ -328,7 +328,6 @@ extension AppController {
         // A newly concealed paste must drop all ordinary context. An originally unknown field
         // may have its own one-use window snapshot, gated by keyboard verification below.
         if privateDelivery && !sensitive { astraReview.discardContext() }
-        let pastedAt = ContinuousClock.now
         let trace = astraReview.contextTrace
         let parallel = astraReview.usingParallelReview
         let learning: DictionaryLearning? =
@@ -350,7 +349,6 @@ extension AppController {
                     id: id, text: text, risk: final.reviewRisk,
                     transcript: sensitive ? final.text : final.reviewTranscript,
                     dictionary: privateDelivery ? nil : self.proofreadingDictionary, learning: learning,
-                    pastedAt: pastedAt,
                     permitted: { [weak self] in
                         self?.model.codexConnected == true
                     })
