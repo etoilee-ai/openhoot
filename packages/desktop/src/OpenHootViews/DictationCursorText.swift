@@ -21,7 +21,7 @@ struct DictationCursorPlace: Equatable {
     }
 
     /// Nil when there is no room, or the caret is not on this screen.
-    init?(caret: DictationCaret, screen: CGRect) {
+    init?(caret: DictationCaret, screen: CGRect, avoiding bar: CGRect = .null) {
         let frame = caret.frame
         guard screen.contains(CGPoint(x: frame.midX, y: frame.midY)) else { return nil }
         textSize = min(21, max(13, (frame.height * 0.7).rounded()))
@@ -30,30 +30,30 @@ struct DictationCursorPlace: Equatable {
         guard screen.width >= 160 else { return nil }
         let right = min(caret.field?.maxX ?? screen.maxX, screen.maxX)
         let half = lineHeight / 2
-        if caret.atEnd, right - frame.minX >= 120, frame.midY - half >= screen.minY, frame.midY + half <= screen.maxY {
+        let inset = Self.padding(.line)
+        let line = CGRect(
+            x: frame.minX - inset.width, y: frame.midY - half - inset.height,
+            width: min(560, right - frame.minX), height: lineHeight + inset.height * 2)
+        if caret.atEnd, right - frame.minX >= 120, screen.contains(line), !bar.intersects(line) {
             style = .line
-            let edge = Self.padding(.line)
-            let width = min(560, right - frame.minX)
-            window = CGRect(
-                x: frame.minX - edge.width, y: frame.midY - half - edge.height,
-                width: width, height: lineHeight + edge.height * 2)
+            window = line
             return
         }
         let edge = Self.padding(.below)
         let size = CGSize(width: min(420, screen.width - 16), height: lineHeight + edge.height * 2)
         let gap: CGFloat = 7
-        let y: CGFloat
-        if frame.minY - gap - size.height >= screen.minY {
+        let x = max(screen.minX + 8, min(frame.minX - edge.width, screen.maxX - 8 - size.width))
+        let below = CGRect(origin: CGPoint(x: x, y: frame.minY - gap - size.height), size: size)
+        let above = CGRect(origin: CGPoint(x: x, y: frame.maxY + gap), size: size)
+        if screen.contains(below), !bar.intersects(below) {
             style = .below
-            y = frame.minY - gap - size.height
-        } else if frame.maxY + gap + size.height <= screen.maxY {
+            window = below.insetBy(dx: -Self.margin, dy: -Self.margin)
+        } else if screen.contains(above), !bar.intersects(above) {
             style = .above
-            y = frame.maxY + gap
+            window = above.insetBy(dx: -Self.margin, dy: -Self.margin)
         } else {
             return nil
         }
-        let x = max(screen.minX + 8, min(frame.minX - edge.width, screen.maxX - 8 - size.width))
-        window = CGRect(origin: CGPoint(x: x, y: y), size: size).insetBy(dx: -Self.margin, dy: -Self.margin)
     }
 }
 
@@ -87,14 +87,17 @@ final class DictationCursorWindow {
     private var following: String?
     private var watch: Task<Void, Never>?
     private var monitors: [Any] = []
-    private var observer: NSObjectProtocol?
+    private var observers: [NSObjectProtocol] = []
+    private weak var bar: NSWindow?
     private var panel: NSPanel?
     private let content = DictationCursorContent()
 
     init(
-        model: DictationModel, read: @escaping @MainActor () async -> DictationCaret? = { await DictationCaret.read() }
+        model: DictationModel, bar: NSWindow? = nil,
+        read: @escaping @MainActor () async -> DictationCaret? = { await DictationCaret.read() }
     ) {
         self.model = model
+        self.bar = bar
         self.read = read
     }
 
@@ -105,6 +108,20 @@ final class DictationCursorWindow {
         else { return }
         following = session
         observeInput()
+        startWhenReady(session)
+    }
+
+    /// Some models only return text at release. Track focus, but skip AX calls until there is a draft.
+    private func startWhenReady(_ session: String) {
+        guard session == following, model.id == session, model.phase == .listening, watch == nil else { return }
+        guard model.liveCaption != nil else {
+            withObservationTracking {
+                _ = model.liveCaption
+            } onChange: { [weak self] in
+                Task { @MainActor in self?.startWhenReady(session) }
+            }
+            return
+        }
         watch = Task { [weak self, read] in
             var trail = DictationCaretTrail()
             while !Task.isCancelled {
@@ -124,7 +141,7 @@ final class DictationCursorWindow {
     private func show(_ caret: DictationCaret, session: String) -> Bool {
         let point = CGPoint(x: caret.frame.midX, y: caret.frame.midY)
         guard let screen = NSScreen.screens.first(where: { $0.frame.contains(point) }),
-            let place = DictationCursorPlace(caret: caret, screen: screen.visibleFrame)
+            let place = DictationCursorPlace(caret: caret, screen: screen.visibleFrame, avoiding: bar?.frame ?? .null)
         else { return false }
         guard place != content.place else { return true }
         if panel == nil {
@@ -158,8 +175,8 @@ final class DictationCursorWindow {
         hide()
         for monitor in monitors { NSEvent.removeMonitor(monitor) }
         monitors = []
-        if let observer { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
-        observer = nil
+        for observer in observers { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
+        observers.removeAll()
     }
 
     /// A key, a click or another app in front: the caret is no longer where the words will go.
@@ -175,10 +192,11 @@ final class DictationCursorWindow {
             return event
         }
         monitors = [global, local].compactMap { $0 }
-        observer = NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.stop() }
+        observers = DictationReviewWindow.focusChanges.map { name in
+            NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) {
+                [weak self] _ in
+                MainActor.assumeIsolated { self?.stop() }
+            }
         }
     }
 }

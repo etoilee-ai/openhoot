@@ -1,4 +1,5 @@
 import AppKit
+import OpenHootContracts
 import SwiftUI
 import Testing
 
@@ -135,6 +136,14 @@ struct DictationCaretTests {
         #expect(second.contains(place.window.insetBy(dx: DictationCursorPlace.margin, dy: DictationCursorPlace.margin)))
     }
 
+    @Test func theWaveformDoesNotCoverTheFirstWordsInAChatComposer() {
+        let bar = CGRect(x: 674, y: 88, width: 92, height: 36)
+        let composer = caret(x: 665, y: 130, atEnd: false)
+        #expect(DictationCursorPlace(caret: composer, screen: screen, avoiding: bar)?.style == .above)
+        let shortScreen = CGRect(x: 0, y: 70, width: 1_440, height: 100)
+        #expect(DictationCursorPlace(caret: composer, screen: shortScreen, avoiding: bar) == nil)
+    }
+
     @Test func practiceAndAssistantNeverLookForACaret() async {
         let model = DictationModel()
         var reads = 0
@@ -161,6 +170,9 @@ struct DictationCaretTests {
         model.begin()
         window.follow(model.id)
         defer { window.stop() }
+        await Task.yield()
+        #expect(resume == nil)
+        model.heard(DictationTranscript(text: "A draft", id: model.id))
         let deadline = ContinuousClock.now + .milliseconds(300)
         while resume == nil, ContinuousClock.now < deadline { await Task.yield() }
         let lookup = try #require(resume)

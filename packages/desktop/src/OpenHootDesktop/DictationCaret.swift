@@ -70,17 +70,8 @@ package struct DictationCaret: Equatable, Sendable {
                 CGRect(x: rect.minX, y: top - rect.maxY, width: rect.width, height: rect.height)
             }
             return DictationCaret.caret(
-                flipped(frame), in: Self.frame(values[2], values[3]).map(flipped),
+                flipped(frame), in: AXUIElement.frame(position: values[2], size: values[3]).map(flipped),
                 atEnd: values[1] as? Int == selection.location)
-        }
-
-        private static func frame(_ position: AnyObject, _ size: AnyObject) -> CGRect? {
-            var frame = CGRect.zero
-            guard CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID(),
-                AXValueGetValue(position as! AXValue, .cgPoint, &frame.origin),
-                AXValueGetValue(size as! AXValue, .cgSize, &frame.size)
-            else { return nil }
-            return frame
         }
     }
 

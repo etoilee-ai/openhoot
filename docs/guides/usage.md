@@ -143,7 +143,7 @@ In **Settings → Capture → While you speak**, choose a display and click **Pl
 
 Both text modes can display drafts even in password fields. If you include system audio in dictation, drafts can also show speech from other apps. Choose **Voice only** or stop or cancel the recording to hide the draft.
 
-Live text is off by default. If you enabled it in a version that hid drafts in password fields, turn it on again to use it with all fields.
+New installations start with **Voice only**. If your last choice was in a version that hid drafts in password fields, choose a text mode again to see drafts in all fields.
 
 Under **Settings → AI models → Dictation → Advanced…**, change **Dictation update rate** to control how often the draft changes. **On stop** waits until you finish to transcribe. New choices apply to the next recording.
 

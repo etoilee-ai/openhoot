@@ -47,7 +47,7 @@ package final class DictationBarController {
     package init(model: DictationModel, meter: LevelMeter) {
         self.model = model
         panel = Self.overlay(size: Self.canvas)
-        cursor = DictationCursorWindow(model: model)
+        cursor = DictationCursorWindow(model: model, bar: panel)
         let host = NSHostingView(rootView: DictationBarView(model: model, meter: meter, cursor: cursor))
         host.sizingOptions = []
         panel.contentView = host
@@ -115,8 +115,8 @@ struct DictationBarView: View {
     }
 
     private var capsule: some View {
-        let showBelow = preference.display != .voice && cursor?.showing != model.id
-        let caption = showBelow ? model.liveCaption : nil
+        let draft = preference.display == .voice ? nil : model.liveCaption
+        let caption = cursor?.showing == model.id ? nil : draft
         // Switch directly from the waveform to the labelled progress view.
         let animate =
             !reduceMotion && model.phase != .finishing && model.phase != .verifyingReview && model.phase != .reviewing
@@ -138,7 +138,7 @@ struct DictationBarView: View {
             .environment(\.colorScheme, .dark)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(model.spoken ?? "")
-            .accessibilityValue(preference.display == .voice ? "" : model.liveCaption ?? "")
+            .accessibilityValue(draft ?? "")
     }
 
     @ViewBuilder private func content(caption: String?) -> some View {
