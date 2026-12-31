@@ -235,6 +235,40 @@ test(
   },
 );
 
+test("withdrawing a queued feature keeps the live build and its rollback target", macOnly, (t) => {
+  const { home, cli, feature, enqueue, git } = cliFixture(t);
+  const display = feature("display", "capture");
+  const tasks = feature("tasks", "timer");
+  const path = join(home, "state.json");
+  const initial = JSON.parse(readFileSync(path, "utf8"));
+  const live = { managed: true, base: initial.base, build: 2, features: [display] };
+  const previous = { managed: true, build: 1, features: [] };
+  const queued = {
+    ...initial,
+    phase: "queued",
+    live,
+    previous,
+    features: [display, tasks],
+    lastBuild: 3,
+  };
+  writeFileSync(path, JSON.stringify(queued));
+  enqueue({ action: "remove", branch: tasks.branch });
+  cli("once");
+  const restored = JSON.parse(readFileSync(path, "utf8"));
+  assert.deepEqual(restored.live, live);
+  assert.deepEqual(restored.previous, previous);
+  assert.deepEqual(restored.features, [display]);
+  assert.equal(restored.lastBuild, 3);
+  assert.equal(restored.phase, "idle");
+
+  // An explicit rebuild of the live selection still has work to do after a stale request.
+  writeFileSync(path, JSON.stringify({ ...restored, phase: "queued", pendingRebuild: true }));
+  git("commit", "--amend", "-m", "Replace withdrawn task");
+  enqueue({ action: "ready", ...tasks });
+  assert.throws(() => cli("once"), /scripts\/build.sh/);
+  assert.deepEqual(JSON.parse(readFileSync(path, "utf8")).previous, previous);
+});
+
 test("a failed rollback leaves later ready and remove requests for the next pass", macOnly, (t) => {
   const { cli, feature, enqueue } = cliFixture(t);
   const pin = feature("display", "capture");

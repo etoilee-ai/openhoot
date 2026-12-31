@@ -67,8 +67,10 @@ function appPath(state) {
   return join(parent, "OpenHoot.app");
 }
 
+const inFlight = (phase) => ["queued", "building", "waiting"].includes(phase);
 function save(state, phase) {
   state.phase = phase;
+  if (!inFlight(phase)) delete state.pendingRebuild;
   atomic(statePath, state);
   const features = state.live.features.map((f) => ({ ...f, state: "live" }));
   for (const pin of state.features) {
@@ -223,17 +225,20 @@ function build(state, result) {
 }
 
 function needsRefresh(state, base) {
-  return base !== state.base || ["queued", "building", "waiting"].includes(state.phase);
+  return base !== state.base || inFlight(state.phase);
 }
 
 async function processQueue(state, files, base) {
   const { action, consumed } = consume(state, files);
   // A later submission can be stale even though a previous build deferred installation for it.
-  const resume = needsRefresh(state, base);
-  if (action === "rejected" && !resume) {
+  if (action === "rejected" && !needsRefresh(state, base)) {
     for (const file of consumed) rmSync(file);
     throw new Error("No valid Preview requests. Check the build log.");
   }
+  // A queued selection can return to the live set. Only an explicit rebuild should
+  // replace an identical live bundle and displace its useful rollback target.
+  if (action === "rebuild") state.pendingRebuild = true;
+  if (action === "rollback") delete state.pendingRebuild;
   state.base = base;
   save(state, "queued");
   // New requests arriving during a build stay on disk for the next pass.
@@ -269,9 +274,8 @@ async function processQueue(state, files, base) {
       base === state.live.base &&
       JSON.stringify(result.features) === JSON.stringify(state.live.features);
     if (
-      action !== "rebuild" &&
-      ((same && !resume) ||
-        (!result.features.length && !state.live.managed && result.conflicts.length))
+      !state.pendingRebuild &&
+      (same || (!result.features.length && !state.live.managed && result.conflicts.length))
     ) {
       save(state, result.conflicts.length ? "conflict" : "idle");
       return;
