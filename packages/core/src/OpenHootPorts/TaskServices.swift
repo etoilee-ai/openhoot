@@ -6,11 +6,18 @@ import struct OpenHootConnectorContracts.ConnectorActionReceipt
 import struct OpenHootContracts.CoreProblem
 import struct OpenHootContracts.TaskSessionHandoff
 
+/// Only a general request can be replayed verbatim when the detector fails.
+package enum SpokenRequestIntent: Sendable {
+    case general
+    case textOnly
+    case editWithContext
+}
+
 /// A detector owns model requests. The application owns when a batch is requested.
 @MainActor
 package protocol TaskDetecting: AnyObject {
     var configured: Bool { get }
-    func requiresTextResult(for finalSpeech: String) -> Bool
+    func intent(for finalSpeech: String) -> SpokenRequestIntent
     func canFinishText(_ frame: DetectionFrame) -> Bool
     var answeredRequestID: UUID? { get }
     var events: [[String: Any]] { get }

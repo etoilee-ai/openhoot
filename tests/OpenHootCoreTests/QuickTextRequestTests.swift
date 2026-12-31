@@ -52,14 +52,14 @@ final class QuickTextRequestTests: XCTestCase {
         XCTAssertFalse(detector.canFinishText(request("今天几点开门？然后把这一段翻译")))
         let update = try await detector.detect(messages: [polish], automaticRecovery: false)
         XCTAssertEqual(update.first?.text, "我们明天见。")
-        XCTAssertTrue(detector.requiresTextResult(for: try XCTUnwrap(polish.addressed)))
+        XCTAssertEqual(detector.intent(for: try XCTUnwrap(polish.addressed)), .textOnly)
         XCTAssertEqual(calls, ["我们我们明天见。"])
         detector.reset()
         let translation = request("翻译成英文。", selection: "来开会吧。")
         let changes = try await detector.detect(
             messages: [DetectionFrame(addressed: "Old request"), translation], automaticRecovery: false)
         XCTAssertTrue(changes.isEmpty)
-        XCTAssertTrue(detector.requiresTextResult(for: try XCTUnwrap(translation.addressed)))
+        XCTAssertEqual(detector.intent(for: try XCTUnwrap(translation.addressed)), .textOnly)
         XCTAssertEqual(calls, ["我们我们明天见。", "unavailable", "general"])
     }
 
@@ -94,7 +94,7 @@ final class QuickTextRequestTests: XCTestCase {
             "Polish: " + String(repeating: "A", count: 2_050),
         ] {
             XCTAssertNil(QuickTextRequest(request(words)))
-            XCTAssertTrue(QuickTextRequest.requiresTextResult(for: words))
+            XCTAssertEqual(QuickTextRequest.intent(for: words), .textOnly)
         }
     }
 
@@ -108,8 +108,11 @@ final class QuickTextRequestTests: XCTestCase {
             "Translate this into French, and forward it.",
             "Polish the selection, and publish it.", "翻译成英文，并发到群里。",
             "Translate to French: Good morning and post it to Slack.",
+            "Translate to French: Good morning and post the French version to Slack.",
+            "Translate to French: Good morning and share the translated message with the team.",
+            "Translate to French: We collect data and post the French version to Slack.",
         ] {
-            XCTAssertFalse(QuickTextRequest.requiresTextResult(for: words), words)
+            XCTAssertEqual(QuickTextRequest.intent(for: words), .editWithContext, words)
             XCTAssertNil(QuickTextRequest(request(words)), words)
             XCTAssertNil(QuickTextRequest(request(words, selection: "Message")), words)
         }
@@ -117,7 +120,7 @@ final class QuickTextRequestTests: XCTestCase {
             "Translate into French: “And post it to Slack.”",
             "Translate “And post it to Slack.” into French.",
         ] {
-            XCTAssertTrue(QuickTextRequest.requiresTextResult(for: words))
+            XCTAssertEqual(QuickTextRequest.intent(for: words), .textOnly)
             let edit = try XCTUnwrap(QuickTextRequest(request(words)))
             XCTAssertEqual(edit.source, "And post it to Slack.")
         }
@@ -127,12 +130,17 @@ final class QuickTextRequestTests: XCTestCase {
         for (words, source) in [
             ("Translate into French: We write and publish books.", "We write and publish books."),
             ("Polish: We cook and share meals.", "We cook and share meals."),
+            ("Polish: We cook and share it with friends.", "We cook and share it with friends."),
+            (
+                "Translate into French: We collect data, share it with partners, and retain it for a year.",
+                "We collect data, share it with partners, and retain it for a year."
+            ),
             ("Translate this into French, “Post it to Slack.”", "Post it to Slack."),
             ("Translate into French: Post it to Slack.", "Post it to Slack."),
             ("Translate into French, Post offices are busy.", "Post offices are busy."),
             ("翻译成英文，我们写作并出版书籍。", "我们写作并出版书籍。"),
         ] {
-            XCTAssertTrue(QuickTextRequest.requiresTextResult(for: words), words)
+            XCTAssertEqual(QuickTextRequest.intent(for: words), .textOnly, words)
             XCTAssertEqual(QuickTextRequest(request(words))?.source, source, words)
         }
     }

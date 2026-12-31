@@ -41,7 +41,7 @@ final class DetectionWorkflow {
     private var openHootTaskPlaced = false
     /// Decide from final speech before starting any asynchronous routing. This survives
     /// a missing warm thread, detector errors and the final drain deadline.
-    private var requiresTextResult = false
+    private var intent = SpokenRequestIntent.general
     /// The person cancelled the spoken task with Esc, while it listened or while its request was
     /// still being detected (owner 2026-12-05): nothing more is asked, dispatched or typed, and the
     /// App hears no outcome.
@@ -207,7 +207,7 @@ final class DetectionWorkflow {
         openHootTaskHeld = false
         openHootTaskEndedAtPause = false
         openHootTaskPlaced = false
-        requiresTextResult = false
+        intent = .general
         openHootTaskDiscarded = false
         publishWakeState()
         heard(id)
@@ -236,7 +236,7 @@ final class DetectionWorkflow {
     /// screen and the other tasks, as a follow-up of the task they lean on.
     func dispatchUnplacedRequest() {
         guard let openHootTask, !openHootTask.dispatched, !openHootTaskPlaced, !openHootTaskDiscarded, !closing,
-            !requiresTextResult
+            intent == .general
         else { return }
         guard let update = Self.unplacedRequest(openHootTaskWords) else { return }
         let context = TaskTranscriptContext(
@@ -334,7 +334,7 @@ final class DetectionWorkflow {
         // A closing edit directive can change the meaning of every earlier sentence.
         // Decide before the first batch can produce effects or time out.
         let finalSpeech = Self.spoken(assembler.sentences + assembler.tail) ?? ""
-        requiresTextResult = detector.requiresTextResult(for: finalSpeech)
+        intent = detector.intent(for: finalSpeech)
         let drainID = UUID()
         finalDrainID = drainID
         // Stopping cancels old recovery waits, but retains the final transcript drain. The
@@ -517,7 +517,7 @@ final class DetectionWorkflow {
             covered < assembler.sentences.count
         else { return false }
         let current = generation
-        let through = requiresTextResult ? assembler.sentences.count : min(covered + 24, assembler.sentences.count)
+        let through = intent == .textOnly ? assembler.sentences.count : min(covered + 24, assembler.sentences.count)
         let speech = assembler.sentences.enumerated().filter {
             $0.offset >= covered && $0.offset < through
         }
@@ -573,7 +573,7 @@ final class DetectionWorkflow {
                 }
                 // Never split a paragraph to be translated into executable requests, even
                 // when the general detector returns a syntactically valid list of actions.
-                if requiresTextResult {
+                if intent == .textOnly {
                     guard updates.count == 1, let result = updates.first, result.action == "create",
                         result.id == nil, result.presentationOnly != true,
                         (result.kind == TaskUpdate.inputKind && result.text != nil)
@@ -581,6 +581,10 @@ final class DetectionWorkflow {
                     else {
                         throw CoreFailure(CoreProblem("model.invalid_response", text: "未收到可用的文字结果，转写已保留。"))
                     }
+                } else if intent == .editWithContext, updates.isEmpty, !openHootTaskPlaced,
+                    through == assembler.sentences.count
+                {
+                    throw CoreFailure(CoreProblem("model.invalid_response", text: "未收到可用的任务结果，转写已保留。"))
                 }
                 // The accepted answer is no longer an in-flight request. Its own ledger changes
                 // must not invalidate this batch while external revisions invalidate pending work.

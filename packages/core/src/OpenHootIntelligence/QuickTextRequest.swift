@@ -11,9 +11,15 @@ package struct QuickTextRequest: Sendable {
 
     /// Identify what the person authorized independently of model availability and focus.
     /// Even a missing or cut selection cannot turn "translate this" into an action.
-    static func requiresTextResult(for finalSpeech: String) -> Bool {
+    static func intent(for finalSpeech: String) -> SpokenRequestIntent {
         let words = finalSpeech.trimmingCharacters(in: .whitespacesAndNewlines)
-        return spokenParagraph(words) != nil || command(words) != nil || inline(words) != nil
+        if spokenParagraph(words) != nil || command(words) != nil || inline(words) != nil { return .textOnly }
+        // A complete edit directive can also require context or a subsequent operation.
+        // Only the detector may authorize such an action. Never replay the whole source.
+        if let first = words.firstIndex(where: separators.contains), command(String(words[..<first])) != nil {
+            return .editWithContext
+        }
+        return .general
     }
 
     package init?(_ frame: DetectionFrame) {
@@ -143,8 +149,9 @@ package struct QuickTextRequest: Sendable {
         return standalone(body) ? (edit, body) : nil
     }
 
+    private static let separators = "，,：:。"
+
     private static func splitInstruction(_ words: String) -> (Edit, String)? {
-        let separators = "，,：:。"
         if let first = words.firstIndex(where: separators.contains),
             let edit = command(String(words[..<first]))
         {
@@ -190,14 +197,26 @@ package struct QuickTextRequest: Sendable {
     }
 
     /// Require a result or destination so "we write and publish books" stays on the text path.
-    private static func requestsDelivery(_ clause: Substring) -> Bool {
+    private static func requestsDelivery(_ clause: Substring, after source: Substring = "") -> Bool {
         if clause.starts(with: #/请?(?:发到|转发到|分享到|发布到|上传到)/#) { return true }
         guard
             let verb = clause.prefixMatch(
                 of: #/(?i)(?:please\s+)?(?:post|share|publish|forward|upload|submit)\s+/#)
         else { return false }
-        return clause[verb.range.upperBound...].starts(
-            with: #/(?i)(?:it|this|that|them|the (?:translation|result|output|text)|to|on|in|with|via)\b/#)
+        let object = clause[verb.range.upperBound...]
+        if object.starts(
+            with:
+                #/(?i)(?:(?:the|this|that|my|our|a)\s+)?(?:translation|result|output|rewrite|translated|polished|edited|(?:\w+\s+)?version)\b/#
+        ) {
+            return true
+        }
+        // In a coordinated statement the verb can share the source's subject and "it" can
+        // refer to a noun in that statement. An explicit reference to the edit wins above.
+        if source.starts(with: #/^(?:i|we|you|he|she|they|our|their|his|her)\b/#), !clause.hasPrefix("please ") {
+            return false
+        }
+        return object.starts(with: #/(?i)(?:it|this|that|them|the text|to|on|in|with|via)\b/#)
+            || object.contains(#/(?i)\s(?:to|on|with|via)\s+\S/#)
     }
 
     /// Spoken content alone can contain a second instruction or refer to an earlier task.
@@ -205,7 +224,9 @@ package struct QuickTextRequest: Sendable {
     private static func standalone(_ text: String) -> Bool {
         let body = text.lowercased()
         guard !body.isEmpty, !body.starts(with: #/(?:and\b|并|再把|再将|接着|之后)/#),
-            !body.ranges(of: #/\band\s+|[,，]\s*/#).contains(where: { requestsDelivery(body[$0.upperBound...]) }),
+            !body.ranges(of: #/\band\s+/#).contains(where: {
+                requestsDelivery(body[$0.upperBound...], after: body[..<$0.lowerBound])
+            }),
             !body.starts(with: #/(?:这|那|它|我?刚才|上面|下面|选中|当前|屏幕|之前|前面|the |this\b|that\b|it\b|my |your |selected )/#),
             !body.contains(#/翻译|润色|取消|算了|不用了|停止|然后|顺便|并且|帮我|给我|发给|发送|发消息|提醒|创建|打开|搜索|查询|查一下|保存|删除|复制|粘贴|几个版本/#),
             !body.contains(

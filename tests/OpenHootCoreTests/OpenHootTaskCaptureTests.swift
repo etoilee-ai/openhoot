@@ -954,11 +954,13 @@ final class OpenHootTaskCaptureTests: XCTestCase {
     }
 
     func testTextOnlyInstructionCannotBecomeAgentTasksOnAnUnavailableOrFailedRoute() async throws {
-        for failure in ["split", "timeout", "empty", "mixed", "selected", "descriptive"] {
-            let speech =
-                failure == "descriptive"
-                ? "Translate into French: We write and publish books."
-                : "你能帮我查一下天气吗？然后把这一段翻译成英文。"
+        for failure in ["split", "timeout", "empty", "mixed", "selected", "descriptive", "pronoun"] {
+            let speech: String
+            switch failure {
+            case "descriptive": speech = "Translate into French: We write and publish books."
+            case "pronoun": speech = "Translate into French: We collect data, share it with partners, and retain it."
+            default: speech = "你能帮我查一下天气吗？然后把这一段翻译成英文。"
+            }
             let home = home()
             defer { try? FileManager.default.removeItem(at: home) }
             var requests = 0
@@ -969,7 +971,7 @@ final class OpenHootTaskCaptureTests: XCTestCase {
                     let task = Self.create(origin: "user", quote: speech)
                     switch failure {
                     case "split": return [task, task]
-                    case "selected": return [task]
+                    case "selected", "pronoun": return [task]
                     case "mixed": return [Self.input(text: "Partial", quote: speech), task]
                     case "timeout": throw URLError(.timedOut)
                     default: return []
@@ -1032,6 +1034,33 @@ final class OpenHootTaskCaptureTests: XCTestCase {
             XCTAssertEqual(requests, 1)
             XCTAssertEqual(output.inputs.map(\.text), outcome == "answer" ? ["Translation"] : [])
             XCTAssertTrue(output.statuses.isEmpty)
+            await core.shutdown()
+        }
+    }
+
+    func testCompoundEditRequiresAPositiveDetectionBeforeRunningAnAction() async throws {
+        let speech = "Translate to French: Good morning and post the French version to Slack."
+        for outcome in ["empty", "timeout", "action"] {
+            let home = home()
+            defer { try? FileManager.default.removeItem(at: home) }
+            var runs = 0
+            let (core, stream) = try engine(
+                home: home,
+                detection: { _ in
+                    if outcome == "timeout" { throw URLError(.timedOut) }
+                    return outcome == "action" ? [Self.create(origin: "user", quote: speech)] : []
+                }, ran: { _ in runs += 1 })
+            let client = UUID()
+            let output = Messages()
+            core.subscribe(id: client) { output.append($0) }
+            core.send(id: client, command: .openHootTaskStart())
+            try await until { stream.started }
+            stream.emit(speech)
+            core.send(id: client, command: .captureStop)
+            try await until { output.captures.last == .off && (outcome != "action" || runs == 1) }
+            XCTAssertEqual(output.ended.map(\.dispatched), outcome == "action" ? [true] : [])
+            XCTAssertEqual(runs, outcome == "action" ? 1 : 0)
+            XCTAssertTrue(output.inputs.isEmpty)
             await core.shutdown()
         }
     }

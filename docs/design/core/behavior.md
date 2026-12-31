@@ -91,7 +91,9 @@ For a single, self-contained new task, the detector can classify the work and re
 
 For an unambiguous short edit, OpenHoot extracts the spoken source or the complete selection locally. A closing instruction in Chinese to translate or polish the preceding paragraph treats questions and commands in that paragraph as source text. Simple Chinese polish can use the idle dictation model. Otherwise a ready Luna thread receives only an edit instruction and source. Its output is always plain text.
 
-The helper checks the entire final utterance for an edit before sending any group of sentences to the detector. A recognized edit requires a single text result even if it spans more than 24 sentences or exceeds the short edit limit. Longer edits use general routing. Multiple results, actions, empty responses and timeouts cannot dispatch an agent for these edits. An explicit additional operation such as posting the translation to a channel still uses general task handling. Quoted instructions remain source text.
+The helper checks the entire final utterance for an edit before sending any group of sentences to the detector. A recognized edit requires a single text result even if it spans more than 24 sentences or exceeds the short edit limit. Longer edits use general routing. Multiple results, actions, empty responses and timeouts cannot dispatch an agent for these edits. Quoted instructions and descriptive clauses remain source text.
+
+When a complete editing command introduces an ambiguous source or an extra operation such as posting the translation to a channel, the detector must identify that operation before it can run. If detection fails or returns nothing, OpenHoot keeps the transcript and never forwards the whole request to an agent. Ordinary spoken tasks retain their existing fallback.
 
 The app inserts text only at the original destination. When the helper receives only a prefix of the selection, it shows the result in Tasks and leaves the original text intact.
 
