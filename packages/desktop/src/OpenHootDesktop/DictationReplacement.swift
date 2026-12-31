@@ -248,6 +248,11 @@ extension PasteVerification {
 
 /// Web editors need a text event so that the renderer updates its own document model.
 enum WebTextInput {
+    static func preview(_ text: String) -> String {
+        guard text.contains(where: \.isNewline) else { return text }
+        return text.split(whereSeparator: \.isNewline).joined(separator: " ")
+    }
+
     static func canType(_ text: String) -> Bool {
         !text.unicodeScalars.contains {
             CharacterSet.controlCharacters.contains($0) || CharacterSet.newlines.contains($0)

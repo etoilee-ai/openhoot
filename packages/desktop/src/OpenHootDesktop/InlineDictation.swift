@@ -11,6 +11,7 @@ package final class InlineDictation {
         let app: String
         let bundleID: String?
         let editor: DictationEditor
+        var web = false
         let update: @MainActor (String, String) async -> Update
 
         static func local(_ view: NSTextView, active: @escaping @MainActor (NSTextView) -> Bool) -> Self? {
@@ -76,7 +77,10 @@ package final class InlineDictation {
             }
             let check = PasteVerification()
             guard await check.prepareInline(pid: pid, origin: origin.field.value) else { return nil }
-            return Target(app: app.localizedName ?? "", bundleID: app.bundleIdentifier, editor: .external(check)) {
+            return Target(
+                app: app.localizedName ?? "", bundleID: app.bundleIdentifier, editor: .external(check),
+                web: await check.inlineDraft?.webShortcut != nil
+            ) {
                 await check.updateInline(from: $0, to: $1)
             }
         }
@@ -94,8 +98,11 @@ package final class InlineDictation {
         writer = Task {
             defer { writer = nil }
             guard let target = await destination.value else { return }
-            while let next = pending, !stopped {
+            while let packet = pending, !stopped {
                 pending = nil
+                // A Return event can submit a web form. Keep the draft on one line until finish.
+                let next = target.web ? WebTextInput.preview(packet) : packet
+                if target.web && !WebTextInput.canType(next) { continue }
                 let previous = written ?? ""
                 if previous.utf16.elementsEqual(next.utf16) { continue }
                 switch await target.update(previous, next) {

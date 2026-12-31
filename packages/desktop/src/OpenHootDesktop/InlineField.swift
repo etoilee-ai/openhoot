@@ -96,7 +96,8 @@ extension PasteVerification {
             let next = old.replacing(with: after), await currentInline(old), !Task.isCancelled
         else { return .rejected }
         if before.utf16.elementsEqual(after.utf16) { return .verified }
-        let edit = shortcut == nil ? (selection: old.range, text: after) : old.webEdit(to: after)
+        let finalParagraphs = shortcut != nil && !before.isEmpty && after.contains(where: \.isNewline)
+        let edit = shortcut == nil || finalParagraphs ? (selection: old.range, text: after) : old.webEdit(to: after)
         guard let edit else { return .rejected }
         if edit.selection.length > 0 {
             guard field.select(old.range) else { return .rejected }
@@ -107,7 +108,18 @@ extension PasteVerification {
             }
         }
         guard !IsSecureEventInputEnabled() else { return .rejected }
-        if let shortcut {
+        if finalParagraphs {
+            // Only the final transcript retains paragraph breaks. Borrow the clipboard once,
+            // recheck the selected draft after staging the paste and never post a Return key.
+            let result = await DictationPaste.replace(
+                after, verified: { await self.currentInline(old, selected: true) },
+                post: { await PasteShortcut.sendReplacement(to: pid, tag: DictationEditor.editEventTag) })
+            guard result == .sent else {
+                await restoreInlineCaret(old)
+                return .rejected
+            }
+            await waitForSelectionChange(field, from: old.range)
+        } else if let shortcut {
             guard WebTextInput.send(edit.text, to: pid, selection: edit.selection, holding: shortcut) else {
                 if edit.selection.length > 0 { await restoreInlineCaret(old) }
                 return .rejected

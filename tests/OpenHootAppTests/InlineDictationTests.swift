@@ -38,6 +38,34 @@ final class InlineDictationTests: XCTestCase {
         XCTAssertEqual(board.changeCount, generation)
     }
 
+    func testWebDraftKeepsUpdatingAcrossParagraphsUntilFinishOrCancel() async throws {
+        for cancel in [true, false] {
+            let view = editor()
+            let board = NSPasteboard.withUniqueName()
+            defer { board.releaseGlobally() }
+            let generation = board.changeCount
+            var local = try XCTUnwrap(InlineDictation.Target.local(view) { _ in true })
+            local.web = true
+            let session = InlineDictation { local }
+            session.preview("First")
+            try await waitForLayout(in: view) { view.string == "AFirst|B" }
+            session.preview("First\n\nSecond")
+            try await waitForLayout(in: view) { view.string == "AFirst Second|B" }
+            session.preview("First\r\nNext")
+            try await waitForLayout(in: view) { view.string == "AFirst Next|B" }
+            XCTAssertEqual(board.changeCount, generation)
+            if cancel {
+                await session.discard()
+                XCTAssertEqual(view.string, "A|B")
+            } else {
+                let outcome = await session.finish("First\n\nNext.", review: true, board: board)
+                XCTAssertEqual(outcome?.0, .inserted(app: local.app))
+                XCTAssertEqual(view.string, "AFirst\n\nNext.|B")
+                XCTAssertNotNil(outcome?.1)
+            }
+        }
+    }
+
     func testAChangedSelectionOrEditNeverReceivesAnotherWrite() async throws {
         for moveOnly in [true, false] {
             let view = editor()
