@@ -30,7 +30,7 @@ swift_tests() {
   esac
 }
 native() {
-  # The native App still vendors a pinned browser asset; website uses pnpm dependencies.
+  # Verify the pinned browser asset bundled with the Mac app.
   local resource=packages/desktop/src/OpenHootPageRendering/Resources/tailwind-browser.js
   local expected=2d0753619d37bb4452761b874ffc6ae6429e9e051eb26f44c5ac83c7362fc7b1 actual bin core_build_info
   local suites=all
@@ -43,7 +43,7 @@ native() {
   bash tests/desktop-processes.sh
   bash tests/affected-tests.sh
   bash tests/local-only-tests.sh
-  node --test tests/build-info.test.mjs tests/dev-session.test.mjs
+  node --test tests/build-info.test.mjs tests/dev-session.test.mjs tests/posthog.test.mjs
   # OPENHOOT_TEST_BASE limits the Swift suites to those the commits since that revision can affect.
   if [ -n "${OPENHOOT_TEST_BASE:-}" ]; then
     suites=$(bash scripts/checks/affected-tests.sh "$OPENHOOT_TEST_BASE")

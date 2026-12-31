@@ -7,7 +7,7 @@ It uses no Apple credentials and submits nothing to Apple. The [Release workflow
 can start from a merge to `main`, a manual release on `main` or the promotion of a preview tag.
 Preview targets Apple silicon (`arm64`). Stable also targets Intel (`x64`).
 
-Release runs Checks first. After the website, source, tests and packages pass, each signing job enters
+Release runs Checks first. After the source checks, tests and packages pass, each signing job enters
 the `openhoot-release` environment. Before loading credentials, it [validates](../../scripts/release/metadata.sh)
 the event, ref, checked-out commit and its ancestry on `main`. It downloads the named package for
 its architecture from the same run. The job accepts no external run IDs or PR artifacts.

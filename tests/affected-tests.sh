@@ -20,7 +20,7 @@ expect_no_match() {
 }
 
 expect "$(bash scripts/checks/affected-tests.sh HEAD 2>/dev/null)" none
-expect "$(select_for docs/guides/ci.md packages/website/package.json)" none
+expect "$(select_for docs/guides/ci.md package.json)" none
 expect "$(select_for packages/core/src/OpenHootLocalSpeech/Missing.swift Package.swift)" all
 # The local-only list and its helper decide which tests CI runs.
 expect "$(select_for tests/local-only-tests.txt)" all

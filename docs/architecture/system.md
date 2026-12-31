@@ -1,10 +1,10 @@
 # OpenHoot architecture
 
-OpenHoot consists of a macOS application, its bundled `OpenHootCore` helper and a local `OpenHootPolish` executable. All three run on the same Mac. The [public site](../../packages/website/README.md) and [distribution jobs](../guides/release.md) run independently.
+OpenHoot consists of a macOS application, its bundled `OpenHootCore` helper and a local `OpenHootPolish` executable. All three run on the same Mac. The [public site](https://openhoot.ai/) and [distribution jobs](../guides/release.md) run independently.
 
 ## Workspace layout
 
-The [pnpm workspace](../../pnpm-workspace.yaml) coordinates all four packages. One root [Swift package](../../Package.swift) defines native targets and [Package.resolved](../../Package.resolved) pins their dependencies.
+The [pnpm workspace](../../pnpm-workspace.yaml) coordinates all three packages. One root [Swift package](../../Package.swift) defines native targets and [Package.resolved](../../Package.resolved) pins their dependencies.
 
 | Directory | Responsibility |
 | --- | --- |
@@ -12,15 +12,14 @@ The [pnpm workspace](../../pnpm-workspace.yaml) coordinates all four packages. O
 | [packages/desktop](../../packages/desktop/README.md) | Mac windows, system integration, helper client, [bundle assets](../../packages/desktop/app/) and packaging |
 | [packages/core](../../packages/core/README.md) | Local speech and polish, capture, storage, agent execution, protocol and helper entry point |
 | [packages/connectors](../../packages/connectors/README.md) | Mac control and temporary access for a single task |
-| [packages/website](../../packages/website/README.md) | Next.js pages, statistics collector and Mac downloads |
 | [scripts](../../scripts/) | Build, validation and distribution tools |
 | [tests](../../tests/) | Unit suites, offline fixtures and package checks |
 
-Run [scripts/lib/swift.sh](../../scripts/lib/swift.sh) from the repository root. Keep native products under `output/` and website builds under `packages/website/.next/`. [Build instructions](../../BUILD.md)
+Run [scripts/lib/swift.sh](../../scripts/lib/swift.sh) from the repository root. Keep native products under `output/`. [Build instructions](../../BUILD.md)
 
 ### Brand artwork
 
-The [transparent owl](../../assets/brand/svg/mark.svg) and [dark tile](../../assets/brand/svg/icon.svg) share a single path. Keep its geometry identical in both files. The eyes and beak are transparent cutouts. The Mac navigation bar uses the dark owl, while the website and diagnostics display it in white. The website builds [static routes](../../packages/website/app/brand/) from these SVG files. The Mac build copies both into the app so it can run away from the checkout.
+The [transparent owl](../../assets/brand/svg/mark.svg) and [dark tile](../../assets/brand/svg/icon.svg) share a single path. Keep its geometry identical in both files. The eyes and beak are transparent cutouts. The Mac navigation bar uses the dark owl, while the website and diagnostics display it in white. The Mac build copies both into the app so it can run away from the checkout.
 
 For the [Mac icons](../../assets/brand/), export the 1024 × 1024 tile with square corners on opaque `#0c0b10`. Apply the macOS mask in Icon Composer and preserve the standard Mac icon margins. People can choose [another icon](../../assets/brand/app-icons/) in **Settings → App icon**. Its light and dark tiles are 512 × 512 PNGs with the same margins, and each has a transparent owl for the navigation bar. Export all of them from the [vector sources](../../assets/brand/app-icons/svg/). The app shows the choice in the Dock while it runs. The bundle keeps its default icon, so signing and updates are unaffected. Keep the red Preview badge on the [preview and development icon](../../assets/brand/AppIcon-Preview.icns) only. The [package check](../../tests/OpenHootPackageSmoke/main.swift) compares the bundled artwork with the shared files.
 

@@ -2,7 +2,7 @@
 
 Use the [focused checks](../../CONTRIBUTING.md#run-focused-checks) for the code you changed. Keep automated tests offscreen. Use invented text, temporary directories and local fixtures. Never run tests against personal data.
 
-[PR checks](ci.md#pull-request-checks) select Mac and website jobs by changed file. Run the
+[PR checks](ci.md#pull-request-checks) select Mac jobs by changed file. Run the
 affected Swift suites locally, including relevant [local-only tests](../../tests/local-only-tests.txt)
 that CI skips. Follow the [final verification steps](ci.md#final-verification) before merging.
 
@@ -71,6 +71,6 @@ Disconnect the network for offline checks, then run `open -n output/OpenHoot.app
 
 Report what you ran, the revision, CPU architecture, language and model variant. Record visible UI, microphone, inference and Gatekeeper results separately.
 
-## Public website and releases
+## Releases
 
-Run the [website checks](../../packages/website/README.md#verify-changes) separately. Use `bash scripts/check.sh contracts` for distribution planning and `bash scripts/check.sh release` for offline signing fixtures. Real signing, notarization and publication require release approval. [Distribution guide](release.md)
+Use `bash scripts/check.sh contracts` for distribution planning and `bash scripts/check.sh release` for offline signing fixtures. Real signing, notarization and publication require release approval. [Distribution guide](release.md)

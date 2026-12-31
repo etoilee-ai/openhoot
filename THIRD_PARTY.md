@@ -1,6 +1,6 @@
 # Sources and third-party notices
 
-The [MIT License](LICENSE) covers OpenHoot’s code and documentation, including the code inherited from Catch and the Qwen streaming transcription patch. OpenHoot retains the original authorship and upstream copyright notices. Dependencies, downloadable models, fonts and artwork have their own terms.
+The [MIT License](LICENSE) covers OpenHoot’s code and documentation, including the code inherited from Catch and the Qwen streaming transcription patch. OpenHoot retains the original authorship and upstream copyright notices. Dependencies, downloadable models and artwork have their own terms.
 
 ## Project history
 
@@ -37,22 +37,13 @@ The [speech catalog](packages/core/src/OpenHootModelLibrary/models.json) and [po
 
 The bucket excludes [five speech models](docs/guides/usage.md#reuse-installed-models) that OpenHoot can use only from existing installations or the local Hugging Face cache.
 
-## Website fonts
-
-The website serves the following fonts under the SIL Open Font License 1.1. Their authors retain copyright. Each link opens the corresponding license text.
-
-- [Poppins](packages/website/public/fonts/Poppins-OFL.txt)
-- [Geist and Geist Mono](packages/website/public/fonts/OFL.txt)
-- [Instrument Serif](packages/website/public/fonts/Instrument-Serif-OFL.txt)
-- [Bricolage Grotesque](packages/website/public/fonts/Bricolage-Grotesque-OFL.txt)
-
 ## Artwork and brand assets
 
 The maintainers confirmed the following distribution scope.
 
-### Website artwork
+### OpenHoot owl
 
-The [two wallpapers](packages/website/public/hero/) and [OpenHoot owl](assets/brand/svg/mark.svg) may be published with the source and displayed on the website and its built copies. The owl also appears in the [home screen icon](packages/website/app/apple-icon.tsx) and [link preview](packages/website/app/opengraph-image.tsx).
+The [OpenHoot owl](assets/brand/svg/mark.svg) may be published with the source and displayed on the website and its built copies.
 
 ### Mac icons
 

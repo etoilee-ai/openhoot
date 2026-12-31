@@ -22,19 +22,11 @@ function run(command, options, files) {
 for (const suite of suites.length ? suites : groups) {
   if (suite === "web") {
     const sources = tracked.filter(
-      (file) =>
-        /\.(?:[cm]?js|tsx?|s?css)$/.test(file) &&
-        !file.includes("/OpenHootPageRendering/Resources/") &&
-        !file.endsWith("/next-env.d.ts") &&
-        !file.startsWith("packages/website/public/"),
+      (file) => /\.[cm]?js$/.test(file) && !file.includes("/OpenHootPageRendering/Resources/"),
     );
     if (write) run("prettier", ["--write", "--log-level", "warn"], sources);
     run("prettier", ["--check"], sources);
-    run(
-      "eslint",
-      ["--max-warnings", "0"],
-      sources.filter((file) => !file.endsWith("css")),
-    );
+    run("eslint", ["--max-warnings", "0"], sources);
   } else if (suite === "swift") {
     const files = tracked.filter((file) => file.endsWith(".swift"));
     if (write) run("swift", ["format", "format", "--parallel", "--in-place"], files);

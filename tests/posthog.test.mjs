@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { test } from "node:test";
-import { dashboards } from "../../scripts/posthog/dashboards.mjs";
+import { dashboards } from "../scripts/posthog/dashboards.mjs";
 
 test("the archive tool prints only local query templates for each release channel", () => {
   for (const channel of ["stable", "preview"]) {
