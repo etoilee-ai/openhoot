@@ -6,9 +6,10 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  rmdirSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 export function atomic(path, value) {
@@ -118,4 +119,30 @@ export async function replace({ app, candidate, runtime, home, live, managed = t
     throw error;
   }
   return existsSync(prior) ? { ...live, path: prior } : null;
+}
+
+// Only retire a displaced, manager-built rollback target. Never scan or remove adopted apps.
+export function pruneBackup(home, obsolete, { live, previous }) {
+  if (
+    !obsolete?.managed ||
+    !obsolete.id ||
+    !previous ||
+    obsolete.id === live.id ||
+    obsolete.id === previous.id ||
+    obsolete.path === previous.path
+  )
+    return;
+  const folder = dirname(obsolete.path);
+  if (
+    dirname(folder) !== join(home, "backups") ||
+    !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(basename(folder)) ||
+    obsolete.path !== join(folder, "OpenHoot.app") ||
+    !existsSync(obsolete.path)
+  )
+    return;
+  if (verify(obsolete.path).buildId !== obsolete.id) return;
+  const { main, helpers } = processes(obsolete.path);
+  if (main.length || helpers.length) return;
+  rmSync(obsolete.path, { recursive: true });
+  rmdirSync(folder);
 }

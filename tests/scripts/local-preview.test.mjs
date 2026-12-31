@@ -1,12 +1,16 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import childProcess, { execFileSync } from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
+import { pruneBackup } from "../../scripts/lib/local-preview-app.mjs";
 import {
   copyFileSync,
   mkdirSync,
   existsSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -150,52 +154,142 @@ test("refuses to use an unrelated checkout as the integration directory", (t) =>
   assert.equal(readFileSync(join(root, "capture"), "utf8"), "original\n");
 });
 
-test(
-  "a batch with a failed build never replaces the installed client",
-  { skip: process.platform !== "darwin" },
-  (t) => {
-    const { root, git, commit, feature } = fixture(t);
-    mkdirSync(join(root, "scripts/lib"), { recursive: true });
-    for (const script of [
-      "local-preview.mjs",
-      "lib/local-preview-app.mjs",
-      "lib/local-preview-git.mjs",
-    ]) {
-      copyFileSync(
-        new URL("../../scripts/" + script, import.meta.url),
-        join(root, "scripts", script),
-      );
-    }
-    git("add", "scripts");
-    const base = commit("scripts/build.sh", "echo synthetic-build-attempt; exit 1");
-    git("update-ref", "refs/remotes/origin/main", base);
-    const manager = join(root, "scripts/local-preview.mjs");
-    const cli = (cmd) =>
-      execFileSync(process.execPath, [manager, cmd], { cwd: root, stdio: "pipe" });
-    cli("init");
-    const home = join(root, "output/local-preview");
-    const app = join(home, "live/OpenHoot.app");
-    mkdirSync(app);
-    writeFileSync(join(app, "unchanged"), "last good build");
-    const inputs = [feature("preview-one", "capture"), feature("preview-two", "words")];
-    for (const pin of inputs) {
-      writeFileSync(
-        join(home, "runtime", "request-" + crypto.randomUUID() + ".json"),
-        JSON.stringify({ action: "ready", ...pin }),
-      );
-    }
-    assert.throws(() => cli("once"));
-    const status = JSON.parse(cli("status"));
-    assert.equal(status.phase, "failed");
-    assert.equal(status.pending.length, 0);
-    assert.equal(status.features.length, 2);
-    assert.ok(status.features.every((f) => f.state === "queued"));
-    assert.equal(readFileSync(join(app, "unchanged"), "utf8"), "last good build");
-    assert.equal(
-      readFileSync(join(home, "runtime/build.log"), "utf8").match(/^synthetic-build-attempt$/gm)
-        ?.length,
-      1,
+function cliFixture(t) {
+  const repo = fixture(t);
+  const { root, git, commit } = repo;
+  mkdirSync(join(root, "scripts/lib"), { recursive: true });
+  for (const script of [
+    "local-preview.mjs",
+    "lib/local-preview-app.mjs",
+    "lib/local-preview-git.mjs",
+  ]) {
+    copyFileSync(
+      new URL("../../scripts/" + script, import.meta.url),
+      join(root, "scripts", script),
     );
-    assert.equal(git("branch", "--show-current"), inputs[1].branch);
+  }
+  git("add", "scripts");
+  const base = commit("scripts/build.sh", "echo synthetic-build-attempt; exit 1");
+  git("update-ref", "refs/remotes/origin/main", base);
+  const manager = join(root, "scripts/local-preview.mjs");
+  const cli = (cmd) => execFileSync(process.execPath, [manager, cmd], { cwd: root, stdio: "pipe" });
+  cli("init");
+  const home = join(root, "output/local-preview");
+  let timestamp = 1_700_000_000;
+  function enqueue(request) {
+    const file = join(home, "runtime", "request-" + crypto.randomUUID() + ".json");
+    writeFileSync(file, JSON.stringify(request));
+    timestamp += 1;
+    utimesSync(file, timestamp, timestamp);
+  }
+  return { ...repo, home, cli, enqueue };
+}
+
+const macOnly = { skip: process.platform !== "darwin" };
+
+test(
+  "a rewritten submission cannot discard its replacement or another ready feature",
+  macOnly,
+  (t) => {
+    const { home, cli, git, feature, enqueue } = cliFixture(t);
+    const old = feature("display", "capture");
+    enqueue({ action: "ready", ...old });
+    git("commit", "--amend", "-m", "Rewrite display before collection");
+    const replacement = { ...old, sha: git("rev-parse", "HEAD") };
+    const tasks = feature("tasks", "timer");
+    enqueue({ action: "ready", ...replacement });
+    enqueue({ action: "ready", ...tasks });
+    assert.throws(() => cli("once"));
+    const state = JSON.parse(readFileSync(join(home, "state.json"), "utf8"));
+    assert.deepEqual(state.features, [replacement, tasks]);
+    assert.deepEqual(JSON.parse(cli("status")).pending, []);
+    assert.match(
+      readFileSync(join(home, "runtime/build.log"), "utf8"),
+      /^synthetic-build-attempt$/m,
+    );
   },
 );
+
+test("a failed rollback leaves later ready and remove requests for the next pass", macOnly, (t) => {
+  const { cli, feature, enqueue } = cliFixture(t);
+  const pin = feature("display", "capture");
+  const later = [
+    { action: "ready", ...pin },
+    { action: "remove", branch: pin.branch },
+  ];
+  enqueue({ action: "rollback" });
+  for (const request of later) enqueue(request);
+  assert.throws(() => cli("once"), /No verified previous bundle/);
+  const status = JSON.parse(cli("status"));
+  assert.deepEqual(status.pending, later);
+  assert.deepEqual(status.features, []);
+});
+
+test("a batch with a failed build never replaces the installed client", macOnly, (t) => {
+  const { home, cli, git, feature, enqueue } = cliFixture(t);
+  const app = join(home, "live/OpenHoot.app");
+  mkdirSync(app);
+  writeFileSync(join(app, "unchanged"), "last good build");
+  const inputs = [feature("preview-one", "capture"), feature("preview-two", "words")];
+  for (const pin of inputs) enqueue({ action: "ready", ...pin });
+  assert.throws(() => cli("once"));
+  const status = JSON.parse(cli("status"));
+  assert.equal(status.phase, "failed");
+  assert.equal(status.pending.length, 0);
+  assert.equal(status.features.length, 2);
+  assert.ok(status.features.every((f) => f.state === "queued"));
+  assert.equal(readFileSync(join(app, "unchanged"), "utf8"), "last good build");
+  assert.equal(
+    readFileSync(join(home, "runtime/build.log"), "utf8").match(/^synthetic-build-attempt$/gm)
+      ?.length,
+    1,
+  );
+  assert.equal(git("branch", "--show-current"), inputs[1].branch);
+});
+
+test("only a superseded, verified manager backup can be retired", (t) => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "preview-retention-")));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const path = join(home, "backups", crypto.randomUUID(), "OpenHoot.app");
+  const resources = join(path, "Contents/Resources");
+  mkdirSync(resources, { recursive: true });
+  const old = { managed: true, id: "old", path };
+  const live = { id: "current" },
+    previous = { id: "undo" };
+  const state = { live, previous };
+  // Stub system tools only for this disposable fixture.
+  let processes = "";
+  const shell = t.mock.method(childProcess, "execFileSync", (cmd) => {
+    if (cmd === "/usr/bin/plutil") return "ai.adastralab.openhoot.preview";
+    if (cmd === "/usr/bin/codesign") return "";
+    if (cmd === "/bin/ps") return processes;
+    assert.fail(cmd);
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    shell.mock.restore();
+    syncBuiltinESMExports();
+  });
+  const metadata = (buildId) =>
+    writeFileSync(
+      join(resources, "build-info.json"),
+      JSON.stringify({ buildId, buildNumber: "1", buildEnvironment: "preview" }),
+    );
+  metadata(old.id);
+  pruneBackup(home, { ...old, managed: false }, state);
+  pruneBackup(home, old, { live, previous: old });
+  pruneBackup(home, old, { live: old, previous });
+  pruneBackup(home, old, { live, previous: null });
+  pruneBackup(join(home, "other"), old, state);
+  assert.equal(shell.mock.callCount(), 0);
+  metadata("changed");
+  pruneBackup(home, old, state);
+  assert.ok(existsSync(path));
+  metadata(old.id);
+  processes = " 123 " + join(path, "Contents/MacOS/OpenHoot");
+  pruneBackup(home, old, state);
+  assert.ok(existsSync(path));
+  processes = "";
+  pruneBackup(home, old, state);
+  assert.ok(!existsSync(path));
+});

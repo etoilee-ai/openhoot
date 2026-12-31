@@ -18,7 +18,14 @@ import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { git, integrate } from "./lib/local-preview-git.mjs";
-import { atomic, launch, readJSON, replace, verify } from "./lib/local-preview-app.mjs";
+import {
+  atomic,
+  launch,
+  pruneBackup,
+  readJSON,
+  replace,
+  verify,
+} from "./lib/local-preview-app.mjs";
 
 const script = fileURLToPath(import.meta.url);
 const checkout = dirname(dirname(script));
@@ -134,37 +141,45 @@ function request() {
 
 function consume(state, files) {
   let action = "refresh";
-  for (const file of files) {
-    const req = readJSON(file);
-    const index = state.features.findIndex((f) => f.branch === req.branch);
-    switch (req.action) {
-      case "ready": {
-        const { branch, sha, title } = req;
-        if (
-          typeof branch !== "string" ||
-          branch === "main" ||
-          !branch ||
-          typeof title !== "string" ||
-          !/^[a-f0-9]{40}$/.test(sha)
-        )
-          throw new Error("Invalid feature");
-        if (git(root, "merge-base", sha, "refs/heads/" + branch) !== sha)
-          throw new Error("Feature was rewritten before collection. Submit again.");
-        state.features[index < 0 ? state.features.length : index] = { branch, sha, title };
-        break;
+  let accepted = 0;
+  for (const [i, file] of files.entries()) {
+    try {
+      const req = readJSON(file);
+      const index = state.features.findIndex((f) => f.branch === req.branch);
+      switch (req.action) {
+        case "ready": {
+          const { branch, sha, title } = req;
+          if (
+            typeof branch !== "string" ||
+            branch === "main" ||
+            !branch ||
+            typeof title !== "string" ||
+            !/^[a-f0-9]{40}$/.test(sha)
+          )
+            throw new Error("Invalid feature");
+          if (git(root, "merge-base", sha, "refs/heads/" + branch) !== sha)
+            throw new Error("Feature was rewritten before collection. Submit again.");
+          state.features[index < 0 ? state.features.length : index] = { branch, sha, title };
+          break;
+        }
+        case "remove":
+          if (index >= 0) state.features.splice(index, 1);
+          break;
+        case "rollback":
+          // Apply later requests against the restored selection on the next pass.
+          return { action: "rollback", consumed: files.slice(0, i + 1) };
+        case "rebuild":
+          action = req.action;
+          break;
+        default:
+          throw new Error("Unexpected Preview request");
       }
-      case "remove":
-        if (index >= 0) state.features.splice(index, 1);
-        break;
-      case "rollback":
-      case "rebuild":
-        action = req.action;
-        break;
-      default:
-        throw new Error("Unexpected Preview request");
+      accepted++;
+    } catch (error) {
+      note("Rejected " + file + ": " + error.message);
     }
   }
-  return action;
+  return { action: files.length && !accepted ? "rejected" : action, consumed: files };
 }
 
 function build(state, result) {
@@ -208,11 +223,15 @@ function build(state, result) {
 }
 
 async function processQueue(state, files, base) {
-  const action = consume(state, files);
+  const { action, consumed } = consume(state, files);
+  if (action === "rejected") {
+    for (const file of consumed) rmSync(file);
+    throw new Error("No valid Preview requests. Check the build log.");
+  }
   state.base = base;
   save(state, "queued");
   // New requests arriving during a build stay on disk for the next pass.
-  for (const file of files) rmSync(file);
+  for (const file of consumed) rmSync(file);
   const app = appPath(state);
   let next;
   if (action === "rollback") {
@@ -265,6 +284,7 @@ async function processQueue(state, files, base) {
     live: state.live,
     managed: next.managed,
   });
+  const obsolete = state.previous;
   state.previous = previous;
   state.live = { ...next };
   delete state.live.path;
@@ -274,6 +294,14 @@ async function processQueue(state, files, base) {
   }
   note("Running Preview " + next.build + " at " + app);
   save(state, state.conflicts.length ? "conflict" : "idle");
+  // Never prune on a failed switch or before the new recovery target is durable.
+  if (action !== "rollback") {
+    try {
+      pruneBackup(home, obsolete, state);
+    } catch (error) {
+      note("Kept old backup: " + error.message);
+    }
+  }
 }
 
 async function worker(once) {
@@ -298,7 +326,6 @@ async function worker(once) {
       }
     } catch (error) {
       note(error.stack);
-      for (const file of files) if (existsSync(file)) rmSync(file);
       save(state, "failed");
       if (once) throw error;
     }

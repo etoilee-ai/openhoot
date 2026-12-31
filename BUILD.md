@@ -88,7 +88,7 @@ The default application lives at `output/local-preview/live/OpenHoot.app` in the
 
 Follow [Shared local Preview](AGENTS.md#shared-local-preview) from each feature worktree. Only submit trusted commits. The manager will run their build scripts and executables with your local permissions. The first submission starts a per-login worker. Subsequent submissions to the same branch replace its pin. The worker batches requests, builds against the local `origin/main` and checks for updates to that ref. Fetch main normally when appropriate. Features already included in main are retired when their merge adds no changes. No remote push, release or PR merge occurs.
 
-The menu bar's **OpenHoot Local Preview** item lists the active features and commits. Use **Remove from Preview**, **Rebuild Now**, **Roll Back to Previous Build** or **Open Build Log**. A rollback restores the previous selection. An older unmanaged build has no menu. Quit it before switching again. The same controls are available from a worktree in Terminal.
+The menu bar's **OpenHoot Local Preview** item lists the active features and commits. Use **Remove from Preview**, **Rebuild Now**, **Roll Back to Previous Build** or **Open Build Log**. A rollback restores the previous selection. After a successful switch the manager retains the previous build and retires the older managed backup. It preserves the original unmanaged app. An older unmanaged build has no menu. Quit it before switching again. The same controls are available from a worktree in Terminal.
 
 ```sh
 manager="$(git rev-parse --path-format=absolute --git-common-dir)/../output/local-preview/manager.mjs"
