@@ -137,7 +137,7 @@ extension AppController {
     }
 
     /// Discard an interrupted shortcut or a failed handoff to a spoken task.
-    private func cancelDictation() {
+    func cancelDictation() {
         guard dictation.kind == .input, dictating || dictation.phase == .finishing else { return }
         shortcutGesture.cancelPending()
         if !capturing, captureAudio != nil { return cancelPendingCapture() }
@@ -149,12 +149,19 @@ extension AppController {
     }
 
     private func dismissDictation() {
+        discardInlineDictation()
         dictationArchive.cancel()
         cancelAstraReview()
         dictationDeadline?.cancel()
         dictationDeadline = nil
         dictation.hide()
         removeEscapeMonitor()
+    }
+
+    func discardInlineDictation() {
+        guard let draft = inlineDictation else { return }
+        inlineDictation = nil
+        inlineCleanup.discard(draft)
     }
 
     /// Already delivered text can finish learning across subsequent dictations.
@@ -193,7 +200,17 @@ extension AppController {
             return
         }
         dictation.heard(value)
-        guard value.ended || value.polishing else { return }
+        guard value.ended || value.polishing else {
+            if let inlineDictation, dictation.phase == .listening, !value.failed {
+                if AppPreferences.inlineDictationEnabled {
+                    inlineDictation.preview(dictation.liveCaption ?? "")
+                } else {
+                    inlineDictation.stopUpdating()
+                }
+            }
+            return
+        }
+        inlineDictation?.stopUpdating()
         let sensitive = privateDictationID == value.id
         let cloud =
             astraCaptureID == dictation.id && !sensitive
@@ -225,6 +242,7 @@ extension AppController {
                 outcome, recognitionMS: value.recognitionMS, polishMS: value.polishMS, polishFailed: value.polishFailed)
         }
         if value.failed {
+            discardInlineDictation()
             cancelAstraReview()
             finish(.recognitionFailed)
             return dictation.show(.failed)
@@ -239,6 +257,7 @@ extension AppController {
                 value, enabled: cloud, sensitive: sensitive,
                 hasLunaDraft: astraReview.hasLunaDraft(id: dictation.id))
         guard let text = dictation.takeTextForInsertion(value) else {
+            discardInlineDictation()
             cancelAstraReview()
             finish(.empty)
             return dictation.hide()
@@ -263,9 +282,11 @@ extension AppController {
         trace?.draftReady(text, polishMS: value.polishMS, polishFailed: value.polishFailed)
         if !review && !deferredReview { cancelAstraReview() }
         let ownDraftPID = reviewDraftPID
+        let inline = inlineDictation
+        inlineDictation = nil
         Task { [weak self] in
             let (outcome, editor, bundleID) = await TextInsertion.insert(
-                text, sensitive: sensitive, review: review, ownDraftPID: ownDraftPID)
+                text, sensitive: sensitive, review: review, ownDraftPID: ownDraftPID, inline: inline)
             if !sensitive, !outcome.concealed {
                 switch outcome {
                 case .inserted, .pasteSent:
@@ -477,6 +498,7 @@ extension AppController {
                 return
             }
             self.dictationDeadline = nil
+            self.discardInlineDictation()
             self.dictationArchive.cancel()
             self.cancelAstraReview()
             self.removeEscapeMonitor()

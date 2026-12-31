@@ -10,11 +10,13 @@ protocol DictationDraftVerification: Sendable {
 actor PasteVerification: DictationDraftVerification {
     private(set) var original: (pid: pid_t, field: AXUIElement, selection: CFRange?)?
     private(set) var pasteVerified = false
+    var inlineDraft: InlineField?
     private var originalCount: Int?
     private var pasted: PasteAnchor?
 
     func inspect(_ pid: pid_t, browser: Bool, sensitive: Bool) -> DictationPaste.Destination {
         original = nil
+        inlineDraft = nil
         originalCount = nil
         pasted = nil
         pasteVerified = false
@@ -96,6 +98,20 @@ actor PasteVerification: DictationDraftVerification {
         case rejected, unanchored
         case range(NSRange)
         case fromCaret(end: Int)
+    }
+
+    /// Adopt the first paste only after both the actual layout and the entire draft match.
+    func confirmInlineStart(_ draft: InlineField) async -> Bool {
+        guard let (pid, field, _) = original, await Self.frontmost(pid), sameEditor(),
+            let anchored = draft.afterFirstPaste(
+                cursor: field.selectedTextRange(), count: field.inlineCount, read: field.string(in:)),
+            await currentInline(anchored)
+        else { return false }
+        original = (pid, field, CFRange(location: anchored.range.location, length: 0))
+        originalCount = anchored.count - anchored.range.length
+        inlineDraft = anchored
+        pasteVerified = true
+        return true
     }
 
     /// Rich editors may drop placeholder nodes when the first paste arrives.

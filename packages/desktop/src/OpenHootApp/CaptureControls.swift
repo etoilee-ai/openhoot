@@ -360,6 +360,11 @@ extension AppController {
                     sensitive: privacy == .sensitive, systemAudio: systemAudio, supported: supported)
                 // Resolve both choices once. A later sign-in cannot opt a capture into sharing.
                 let microphoneInput = !sensitive && !systemAudio && microphone.isPhysicalMicrophone
+                if microphoneInput, AppPreferences.inlineDictationEnabled,
+                    speechModels.dictation.liveTextSpeed != .finalOnly
+                {
+                    inlineDictation = InlineDictation(origin: origin)
+                }
                 let parallel =
                     eligible && microphoneInput && AppPreferences.mayExtractVisibleBody()
                     && AppPreferences.parallelProofreadingRequested()
@@ -479,6 +484,7 @@ extension AppController {
     /// `discard`: a cancelled dictation or spoken task, whose words the core drops.
     func stopCapture(tellCore: Bool, discard: Bool = false) {
         hotkey.captureEnded()
+        if discard { discardInlineDictation() }
         if discard || !tellCore {
             dictationArchive.cancel()
             cancelAstraReview()
@@ -493,6 +499,7 @@ extension AppController {
             return
         }
         if dictating, capturing {
+            inlineDictation?.stopUpdating()
             if dictation.phase == .listening {
                 let reviewing =
                     astraCaptureID == dictation.id && model.codexConnected && AppPreferences.proofreadingEnabled()
@@ -550,6 +557,7 @@ extension AppController {
     }
 
     private func abandonCapture(tellCore: Bool, problem: AppText?, discard: Bool = false) {
+        discardInlineDictation()
         dictationArchive.cancel()
         cancelAstraReview()
         if dictating {

@@ -135,9 +135,21 @@ While sharing is on, the app sends new usage outcomes, timings and reliability c
 
 ### Live text
 
-Turn on **Settings → Capture → Show live text** to see a draft beside the waveform during dictation and Voice Assistant requests. The draft can appear even when the cursor is in a password field or OpenHoot cannot identify the field. If you include system audio in dictation, drafts can also show speech from other apps. Stop or cancel the recording or switch off live text to hide it.
+In **Settings → Capture → While you speak**, select a card to apply it immediately. The three previews animate automatically without using the microphone or typing into your apps.
 
-Live text is off by default. If you enabled it in a version that hid drafts in password fields, turn it on again to use it with all fields.
+- **Waveform at the bottom** shows only the waveform while you speak.
+- **Text at the bottom** shows the latest words beside the waveform.
+- **Type at the caret** appends new words in a compatible text field while you speak. The waveform stays at the bottom. The insertion point in the field determines where words go. Moving the mouse has no effect.
+
+**Text at the bottom** can show speech even when the cursor is in a password field. If you include system audio, drafts can include speech from other apps. This mode also shows Voice Assistant drafts. Switch to **Waveform at the bottom** to hide them.
+
+**Type at the caret** gives the receiving app access to unfinished words. Start with a single insertion point in an editable macOS or web text field. While recording, OpenHoot leaves earlier words in place. Punctuation at the end can wait for the next words. When you stop, OpenHoot verifies the field, caret and draft before applying any revisions to that range. Normal proofreading can then run. Cancelling removes a draft only if its range and contents still match. If you type, move the caret or switch apps after a draft appears, OpenHoot may leave it in place and copy the final text privately to avoid overwriting your edits.
+
+In other apps, OpenHoot pastes new words at the caret, including paragraph breaks. It never presses Return. It temporarily uses the clipboard and restores its contents unless you copy something else. Clipboard managers may see unfinished words.
+
+Live typing is for microphone dictation. In password fields, fields with selected text or editors that cannot report their current selection and text range, only the waveform appears while you speak. Those fields keep the usual end-of-dictation behavior. The same applies when including system audio or using **On stop**.
+
+New installations start with **Waveform at the bottom**. OpenHoot keeps your previous all-fields **Show live text** choice as **Text at the bottom** if it was on, or **Waveform at the bottom** if it was off. Earlier pointer previews do not enable live typing.
 
 Under **Settings → AI models → Dictation → Advanced…**, change **Dictation update rate** to control how often the draft changes. **On stop** waits until you finish to transcribe. New choices apply to the next recording.
 
