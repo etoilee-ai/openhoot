@@ -839,6 +839,7 @@ struct LunaWordReviewerTests {
         let thread = try #require(cli.sent.first { $0["method"] as? String == "thread/start" }?["params"] as? Frame)
         let instructions = try #require(thread["baseInstructions"] as? String)
         #expect(instructions.contains("逐项检查 candidates") && instructions.contains("不受是否修改或回听影响"))
+        #expect(instructions.contains("公共名称可参与校对，不写入 privateNames"))
         #expect(instructions.contains(#""privateNames":["#) && !instructions.contains(#""privateNames":[]"#))
     }
 
@@ -1127,7 +1128,11 @@ struct LunaWordReviewerTests {
         #expect(instructions.contains(AstraWordReviewExchange.personalNamePolicy))
         #expect(instructions.contains("优先避免漏收") && instructions.contains("已写对"))
         #expect(instructions.contains("一两个字母") && instructions.contains("由普通词组成的完整专名"))
-        #expect(instructions.contains("类别不确定时放入最接近的一类"))
+        #expect(instructions.contains("只对决定收录的私有专名分组") && instructions.contains("全部不收"))
+        #expect(instructions.contains("误听或错写示例") && instructions.contains("用户想写的正确名字"))
+        #expect(instructions.contains("公共平台和软件") && instructions.contains("公共名称仍不收"))
+        #expect(instructions.contains("普通功能名") && instructions.contains("自定义工具"))
+        #expect(instructions.contains("称呼、询问或联系的对象") && instructions.contains("拿不准归属也要保留"))
         #expect(instructions.contains("外部品牌") && instructions.contains("通用技术和缩写"))
         #expect(instructions.contains("署名") && instructions.contains("无需证明归属"))
         #expect(instructions.contains("组织或团队名") && instructions.contains("单独提到也要收录"))
