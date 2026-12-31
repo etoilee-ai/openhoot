@@ -103,7 +103,6 @@ package enum AppPreferences {
     package static let onboardingKey = "openhoot.onboardingCompleted"
     package static let onboardingStepKey = "openhoot.onboardingStep"
     package static let homeSetupDismissedKey = "openhoot.homeSetupDismissed"
-    package static let subscriptionSkippedKey = "openhoot.subscriptionSkipped"
     /// Legacy shared binding, preserved for upgrades. New bindings are saved independently.
     package static let captureShortcutKey = "openhoot.captureShortcut"
     package static let openHootInputShortcutKey = "openhoot.inputShortcut"

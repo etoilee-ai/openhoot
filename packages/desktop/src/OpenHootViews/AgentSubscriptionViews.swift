@@ -139,7 +139,8 @@ struct AgentConnectDialog: View {
     let model: ActivityOverlayModel
     let send: (AppMessage) -> Void
     let close: () -> Void
-    let later: () -> Void
+    /// Only first-launch onboarding can defer the subscription.
+    let later: (() -> Void)?
     /// The check passed after the burst.
     let connected: (ReadySubscription) -> Void
     @State private var connect: AgentConnect
@@ -147,7 +148,7 @@ struct AgentConnectDialog: View {
     init(
         id: ExecutorsSnapshot.ID, model: ActivityOverlayModel,
         send: @escaping (AppMessage) -> Void, close: @escaping () -> Void,
-        later: @escaping () -> Void, connected: @escaping (ReadySubscription) -> Void
+        later: (() -> Void)? = nil, connected: @escaping (ReadySubscription) -> Void
     ) {
         self.id = id
         self.model = model
@@ -198,12 +199,14 @@ struct AgentConnectDialog: View {
             section
             HStack(spacing: 8) {
                 Spacer(minLength: 0)
-                Button(L10n.text("稍后设置", "Set up later")) {
-                    stopSignIn()
-                    later()
+                if let later {
+                    Button(L10n.text("稍后设置", "Set up later")) {
+                        stopSignIn()
+                        later()
+                    }
+                    .buttonStyle(MainButtonStyle())
+                    .accessibilityIdentifier("subscription.later")
                 }
-                .buttonStyle(MainButtonStyle())
-                .accessibilityIdentifier("subscription.later")
                 primary
             }
             .padding(.top, 22)
@@ -223,6 +226,7 @@ struct AgentConnectDialog: View {
             }
             .buttonStyle(.plain).padding(10).keyboardShortcut(.cancelAction)
             .accessibilityLabel(L10n.text("关闭", "Close"))
+            .accessibilityIdentifier("subscription.close")
         }
         .shadow(color: .black.opacity(0.14), radius: 30, y: 24)
         .accessibilityElement(children: .contain)

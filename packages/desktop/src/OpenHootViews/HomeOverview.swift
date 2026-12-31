@@ -35,10 +35,6 @@ struct HomeOverview: View {
             if let setup = shownSetup {
                 HomeSetupCard(
                     setup: setup, tight: tight, gesture: hotkey.openHootTaskGesture.text, act: act,
-                    skipSubscription: {
-                        state.skipSubscription()
-                        if setup.complete { state.dismissSetupCompletion() }
-                    },
                     dismiss: state.dismissSetupCompletion
                 )
                 // Everywhere else the large title shows the numbers.
@@ -52,8 +48,7 @@ struct HomeOverview: View {
                     unset: shownSetup?.inputUnset == true || hotkey.problem(for: .openHootInput) != nil)
                 HomeShortcutCard(
                     hotkey: hotkey, use: .openHootTask, tight: tight,
-                    unset: shownSetup?.taskUnset == true || hotkey.problem(for: .openHootTask) != nil,
-                    needs: shownSetup?.canSkipSubscription == true ? nil : setup?.assistantNeeds, act: act)
+                    unset: shownSetup?.taskUnset == true || hotkey.problem(for: .openHootTask) != nil)
             }
             .fixedSize(horizontal: false, vertical: true)
         }
@@ -136,10 +131,6 @@ struct HomeShortcutCard: View {
     /// Setup this use needs is not finished: a hint in place of the description, nothing more
     /// (docs/design/desktop/onboarding.md).
     var unset = false
-    /// The AI subscription this use waits for: its status and button stand in place of the
-    /// description and the keys, which would do nothing yet.
-    var needs: HomeSetup.Item?
-    var act: (HomeSetup.Action) -> Void = { _ in }
     @State private var hovered = false
 
     private var recordingHere: Bool { hotkey.recordingPurpose == use }
@@ -160,15 +151,15 @@ struct HomeShortcutCard: View {
             HStack(spacing: 12) {
                 Text(title).font(.system(size: 16, weight: .semibold)).lineLimit(1)
                 Spacer(minLength: 0)
-                if resettable && needs == nil {
-                    reset
-                }
+                if resettable { reset }
             }
             .frame(height: 32)
             note.frame(minHeight: 20).padding(.top, 4)
             // Wells stay level when one card's note runs longer.
             Spacer(minLength: tight ? MainTheme.controlGap : MainTheme.rowInset)
-            well
+            binding.onDisappear {
+                if recordingHere { hotkey.cancelRecording() }
+            }
         }
         .padding(.top, tight ? MainTheme.controlGap : MainTheme.rowInset)
         .padding([.horizontal, .bottom], tight ? MainTheme.rowInset : MainTheme.cardInset)
@@ -184,38 +175,17 @@ struct HomeShortcutCard: View {
     }
 
     @ViewBuilder private var note: some View {
-        if let needs {
-            words(needs.status, warns: needs.mark == .problem)
-        } else if unset && !recordingHere && !description.warns {
+        if unset && !recordingHere && !description.warns {
             SetupHintTag()
         } else {
-            words(description.text, warns: description.warns)
-        }
-    }
-
-    private func words(_ text: String, warns: Bool) -> some View {
-        Text(text).font(.system(size: 13)).lineSpacing(3)
-            .foregroundStyle(warns ? MainTheme.danger : MainTheme.muted)
-            .fixedSize(horizontal: false, vertical: true)
-    }
-
-    @ViewBuilder private var well: some View {
-        if let action = needs?.action, let label = needs?.actionTitle {
-            ground(MainTheme.stage) {
-                Button(label) { act(action) }
-                    .buttonStyle(CapturePillStyle(height: ShortcutCap.height)).fixedSize()
-                    .accessibilityLabel("\(title) · \(label)")
-                    .accessibilityIdentifier("home.setup.subscription")
-            }
-        } else {
-            binding.onDisappear {
-                if recordingHere { hotkey.cancelRecording() }
-            }
+            Text(description.text).font(.system(size: 13)).lineSpacing(3)
+                .foregroundStyle(description.warns ? MainTheme.danger : MainTheme.muted)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
     private func ground<Content: View>(
-        _ color: Color, showHint: Bool = false, @ViewBuilder content: () -> Content
+        _ color: Color, showHint: Bool, @ViewBuilder content: () -> Content
     ) -> some View {
         HStack(spacing: 8) {
             content()

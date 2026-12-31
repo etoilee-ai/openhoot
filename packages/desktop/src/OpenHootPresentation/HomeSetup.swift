@@ -6,7 +6,7 @@ import OpenHootInterface
 package struct HomeSetup: Equatable {
     /// The node beside an item.
     package enum Mark: Equatable {
-        case done, todo, skipped
+        case done, todo
         /// Under way; the ring fills with the fraction done (0–1), when known.
         case busy(Double?)
         case problem
@@ -40,8 +40,6 @@ package struct HomeSetup: Equatable {
     package let model: Item
     package let permissions: Item
     package let subscription: Item
-    /// Keep the actual sign-in or repair action available on Voice Assistant after a skip.
-    package let assistantNeeds: Item?
     private let taskModelReady: Bool
     private let checkingSpeech: Bool
     private let dictationPermissionsGranted: Bool
@@ -49,7 +47,7 @@ package struct HomeSetup: Equatable {
     package init(
         model: Model, taskModelReady: Bool, missing: [String],
         screenRecordingMissing: Bool = false, reopen: Bool = false,
-        snapshot: ExecutorsSnapshot?, intent: ExecutorsSnapshot.ID?, subscriptionSkipped: Bool = false
+        snapshot: ExecutorsSnapshot?, intent: ExecutorsSnapshot.ID?
     ) {
         self.model = Self.speech(model, taskModelReady: taskModelReady)
         self.taskModelReady = taskModelReady
@@ -58,26 +56,20 @@ package struct HomeSetup: Equatable {
         dictationReady = model == .ready
         dictationPermissionsGranted = missing.isEmpty
         permissions = Self.permissions(missing: missing, screenRecordingMissing: screenRecordingMissing, reopen: reopen)
-        let agent = Self.agent(snapshot, intent: intent)
-        assistantNeeds = agent.action == nil ? nil : agent
-        if subscriptionSkipped && !agent.done {
-            subscription = Item(
-                title: agent.title, status: L10n.text("已跳过，可随时在语音助手中连接", "Skipped. Connect later in Voice Assistant."),
-                mark: .skipped, action: nil, actionTitle: nil)
-        } else {
-            subscription = agent
-        }
+        subscription = Self.agent(snapshot, intent: intent)
     }
 
     package var items: [Item] { [model, permissions, subscription] }
-    /// Only required steps count or reopen setup.
-    package var remaining: Int { [model, permissions].filter { !$0.done }.count }
-    package var complete: Bool { remaining == 0 }
-    package var canSkipSubscription: Bool { !subscription.done && subscription.mark != .skipped }
-    package var onlyChecking: Bool { permissions.done && taskModelReady && checkingSpeech }
+    /// A deferred subscription keeps its connection action without delaying dictation.
+    package var requiredRemaining: Int { [model, permissions].filter { !$0.done }.count }
+    package var complete: Bool { requiredRemaining == 0 && subscription.done }
+    package var onlyChecking: Bool {
+        guard permissions.done, taskModelReady, subscription.action == nil else { return false }
+        return checkingSpeech || (model.done && !subscription.done)
+    }
     package var inputUnset: Bool { !dictationReady || !dictationPermissionsGranted }
     package var taskUnset: Bool {
-        !taskModelReady || !permissions.done || assistantNeeds != nil
+        !taskModelReady || !permissions.done || subscription.action != nil
     }
     private let dictationReady: Bool
 

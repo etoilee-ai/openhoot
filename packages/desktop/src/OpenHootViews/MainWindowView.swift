@@ -84,10 +84,7 @@ package struct MainWindowView: View {
                     flow: onboarding, model: model, hotkey: hotkey, meter: meter, permissions: permissions,
                     speechModels: speechModels, agents: agents, send: send,
                     choose: chooseAgent,
-                    finish: { deferred in
-                        if deferred { state.skipSubscription() }
-                        finishOnboarding()
-                    })
+                    finish: finishOnboarding)
             } else {
                 mainLayout
             }
@@ -324,9 +321,9 @@ package struct MainWindowView: View {
                 }
             }
         } else if let setup = shownSetup {
-            if !setup.complete {
+            if setup.requiredRemaining > 0 {
                 Text(L10n.text("完成设置", "Finish setting up"))
-            } else if setup.canSkipSubscription {
+            } else if !setup.subscription.done {
                 Text(L10n.text("可以开始听写了", "Ready to dictate"))
             } else {
                 Text(L10n.text("都设置好了", "All set"))
@@ -350,8 +347,6 @@ package struct MainWindowView: View {
             Text(model.startHint).foregroundStyle(MainTheme.danger)
         } else if tasks > 0 || openHootInputTally.savedMinutes > 0 {
             HomeSummary(openHootTasks: tasks, savedMinutes: openHootInputTally.savedMinutes)
-        } else if homeSetup?.assistantNeeds != nil {
-            Text(HomeSetup.dictationHint)
         }
     }
 
@@ -373,8 +368,8 @@ package struct MainWindowView: View {
         return HStack(spacing: MainTheme.rowInset) {
             if captureActive {
                 captureNote
-            } else if let setup = shownSetup, !setup.complete {
-                Text(L10n.text("还差 \(setup.remaining) 项", "\(setup.remaining) left"))
+            } else if let setup = shownSetup, setup.requiredRemaining > 0 {
+                Text(L10n.text("还差 \(setup.requiredRemaining) 项", "\(setup.requiredRemaining) left"))
             }
             problemButton
         }
@@ -447,7 +442,7 @@ package struct MainWindowView: View {
                     HomeOverview(
                         hotkey: hotkey, tally: openHootInputTally,
                         openHootTasks: OpenHootHistory.entries(model.allTasks).count,
-                        setup: homeSetup, state: state, act: setupAction, tight: tight
+                        setup: captureActive ? nil : homeSetup, state: state, act: setupAction, tight: tight
                     )
                 }
                 .transition(.opacity)
@@ -516,8 +511,7 @@ package struct MainWindowView: View {
             missing: PermissionKind.requiredForDictation.filter { permissions.status($0) != .granted }.map(\.title),
             screenRecordingMissing: permissions.status(.screenRecording) != .granted,
             reopen: permissions.awaitingReopen.contains(.screenRecording),
-            snapshot: model.currentExecutors, intent: intentModels.agent,
-            subscriptionSkipped: state.subscriptionSkipped)
+            snapshot: model.currentExecutors, intent: intentModels.agent)
     }
 
     private func setupAction(_ action: HomeSetup.Action) {
@@ -588,7 +582,7 @@ package struct MainWindowView: View {
             // A failed or cancelled connection leaves the previous choice intact.
             AgentConnectDialog(
                 id: id, model: model, send: send,
-                close: { connecting = nil }, later: { connecting = nil },
+                close: { connecting = nil },
                 connected: { _ in
                     guard connecting == step else { return }
                     if let selected = step.selectionOnSuccess {

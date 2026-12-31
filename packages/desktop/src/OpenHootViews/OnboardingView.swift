@@ -19,7 +19,7 @@ struct OnboardingView: View {
     let send: (AppMessage) -> Void
     /// Select both task roles only after a successful connection.
     let choose: (ExecutorsSnapshot.ID) -> Void
-    let finish: (_ subscriptionDeferred: Bool) -> Void
+    let finish: () -> Void
     @State private var showingSharingDetails = false
     @State private var languageSaveFailed = false
     /// Reopening the same agent during the dismissal animation starts a new attempt.
@@ -597,7 +597,7 @@ struct OnboardingView: View {
             }
             connecting = nil
             if let usageSharing, usageSharing.available { usageSharing.setEnabled(shareUsage(usageSharing)) }
-            finish(ready == nil)
+            finish()
         }
     }
 }

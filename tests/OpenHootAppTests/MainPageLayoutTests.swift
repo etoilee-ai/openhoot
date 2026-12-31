@@ -68,15 +68,15 @@ import XCTest
     }
 
     func testHomeKeepsSpeechModelRecoveryInTheSetupCard() async throws {
-        try await checkSpeechRecovery(skipSubscription: false)
+        try await checkSpeechRecovery(deferred: false)
     }
 
     func testCompactHomeWithOptionalSubscription() async throws {
         guard ProcessInfo.processInfo.environment["OPENHOOT_VIEW_PREVIEW_DIR"] != nil else { return }
-        try await checkSpeechRecovery(skipSubscription: true)
+        try await checkSpeechRecovery(deferred: true)
     }
 
-    private func checkSpeechRecovery(skipSubscription: Bool) async throws {
+    private func checkSpeechRecovery(deferred: Bool) async throws {
         let suite = "home-recovery-\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         let home = FileManager.default.temporaryDirectory.appending(path: suite, directoryHint: .isDirectory)
@@ -92,7 +92,7 @@ import XCTest
         let models = TranscriptionModels(library: library, session: session)
         let notice = try XCTUnwrap(models.captureNotice(forDictation: true))
         let overlay = connectedOverlay()
-        if skipSubscription {
+        if deferred {
             overlay.apply(.executors(.init(preferred: .codex, executors: [.init(id: .codex, state: .missing)])))
         }
         var openedHome = false
@@ -105,7 +105,7 @@ import XCTest
         overlay.click()
         XCTAssertTrue(openedHome)
         let meetings = MeetingFixture(home: home, openHub: false)
-        let size = skipSubscription ? MainWindowPlacement.minimum : CGSize(width: 1040, height: 720)
+        let size = deferred ? MainWindowPlacement.minimum : CGSize(width: 1040, height: 720)
         let state = MainWindowState(defaults: defaults)
         let (window, host) = try pageHost(
             size: size, defaults: defaults, state: state,
@@ -118,13 +118,10 @@ import XCTest
         XCTAssertNil(button(setupAction.label, in: host))
         let previews = ProcessInfo.processInfo.environment["OPENHOOT_VIEW_PREVIEW_DIR"] != nil
         if previews {
-            try renderPreview(skipSubscription ? "home-subscription-optional" : "home-model-missing", in: host)
+            try renderPreview(deferred ? "home-subscription-connect" : "home-model-missing", in: host)
         }
-        if skipSubscription {
-            state.skipSubscription()
-            host.layoutSubtreeIfNeeded()
-            XCTAssertNotNil(element(heading, setupAction.label, in: host))
-            try renderPreview("home-speech-still-needed", in: host)
+        if deferred {
+            overlay.apply(.executors(.init(preferred: .codex, executors: [.init(id: .codex, state: .ready)])))
         }
 
         // Restore the local model without making another capture attempt to clear the earlier notice.
@@ -141,7 +138,7 @@ import XCTest
         XCTAssertNil(button(notice.action.text, in: host))
         XCTAssertNil(button(setupAction.label, in: host))
         if previews {
-            try renderPreview(skipSubscription ? "home-subscription-skipped" : "home-model-restored", in: host)
+            try renderPreview(deferred ? "home-subscription-connected" : "home-model-restored", in: host)
         }
 
         let settings = AppText("打开系统设置", "Open System Settings")

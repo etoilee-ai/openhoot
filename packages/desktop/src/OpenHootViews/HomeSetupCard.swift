@@ -2,14 +2,13 @@ import OpenHootInterface
 import OpenHootPresentation
 import SwiftUI
 
-/// The optional third step can be skipped even while a model is downloading.
+/// Home keeps a deferred subscription available until Voice Assistant is connected.
 struct HomeSetupCard: View {
     let setup: HomeSetup
     let tight: Bool
     /// How a voice task starts, for the line once everything is set up.
     let gesture: String
     let act: (HomeSetup.Action) -> Void
-    let skipSubscription: () -> Void
     let dismiss: () -> Void
 
     var body: some View {
@@ -17,7 +16,7 @@ struct HomeSetupCard: View {
             ForEach(Array(setup.items.enumerated()), id: \.offset) { index, item in
                 row(item, primary: index == setup.items.firstIndex { $0.action != nil })
             }
-            if setup.complete && !setup.canSkipSubscription { completion }
+            if setup.complete { completion }
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(L10n.text("完成设置", "Finish setting up"))
@@ -25,12 +24,8 @@ struct HomeSetupCard: View {
 
     private var completion: some View {
         HStack(spacing: 20) {
-            Text(
-                setup.subscription.done
-                    ? L10n.text("\(gesture)，说一件要做的事。", "\(gesture) and say what to do.")
-                    : HomeSetup.dictationHint
-            )
-            .font(.system(size: 14)).foregroundStyle(MainTheme.muted)
+            Text(L10n.text("\(gesture)，说一件要做的事。", "\(gesture) and say what to do."))
+                .font(.system(size: 14)).foregroundStyle(MainTheme.muted)
             Spacer(minLength: 0)
             Button(L10n.text("知道了", "Got it"), action: dismiss)
                 .buttonStyle(MainButtonStyle(primary: true, large: true))
@@ -50,12 +45,6 @@ struct HomeSetupCard: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            if item == setup.subscription && setup.canSkipSubscription {
-                Button(L10n.text("跳过", "Skip"), action: skipSubscription)
-                    .buttonStyle(MainButtonStyle(large: true)).fixedSize()
-                    .accessibilityLabel(L10n.text("跳过 AI 订阅", "Skip AI subscription"))
-                    .accessibilityIdentifier("home.setup.skipSubscription")
-            }
             if let action = item.action, let title = item.actionTitle {
                 Button(title) { act(action) }.buttonStyle(MainButtonStyle(primary: primary, large: true))
                     .fixedSize()
@@ -81,13 +70,6 @@ extension HomeSetup.Action {
     }
 }
 
-extension HomeSetup {
-    /// What works without an AI subscription.
-    static var dictationHint: String {
-        L10n.text("点一下任意输入框，就可以开始语音输入", "Click in any text field and start dictating")
-    }
-}
-
 /// A setup item's node: a black check, an empty ring, a ring filling as it downloads, or a red !.
 struct SetupNode: View {
     let mark: HomeSetup.Mark
@@ -103,10 +85,6 @@ struct SetupNode: View {
                     .foregroundStyle(MainTheme.side)
             case .todo:
                 Circle().strokeBorder(MainTheme.strongLine, lineWidth: 2)
-            case .skipped:
-                Circle().strokeBorder(MainTheme.strongLine, lineWidth: 2)
-                Image(systemName: "minus").font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(MainTheme.muted)
             case .busy(let fraction):
                 Circle().fill(MainTheme.panel)
                 Circle().inset(by: 1.3).stroke(MainTheme.strongLine, lineWidth: 2.6)
