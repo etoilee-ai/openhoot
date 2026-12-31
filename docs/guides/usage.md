@@ -79,7 +79,9 @@ The **Start Meeting** button fills from left to right over 20 seconds. The count
 
 Get everyone’s permission, then choose **Start Meeting** in the reminder or in **Meetings**. In the separate Note window, edit the title or write in **My thoughts**. **Transcript** labels your microphone **You** and mixed system audio **Them**. Closing the window leaves recording running in the background. Use the floating timer to reopen the note or choose **Stop recording** there or in the note.
 
-**Before you start**, hover over **Start Meeting** in the reminder or read its VoiceOver hint to check which agent is selected. You can also check in **Meetings**. Transcription runs on your Mac. After you stop and the final words are saved, OpenHoot can send the final transcript and **My thoughts** to the named Codex or Claude Code command-line app. The agent may send this text to a cloud model and use subscription credits. Generation never sends meeting audio.
+**Before you start**, check the agent named under **Meeting detected** or in **Meetings**. The reminder shows **Now** if no agent is selected. The **Start Meeting** tooltip and VoiceOver hint also explain consent and possible cloud use.
+
+Transcription runs on your Mac. After you stop and the final words are saved, OpenHoot can send the final transcript and **My thoughts** to the named Codex or Claude Code command-line app. The agent may send this text to a cloud model and use subscription credits. Generation never sends meeting audio.
 
 The agent can fill a blank title even for a short meeting. Meetings lasting at least one minute also get a summary automatically. For shorter meetings, choose **Generate summary**. If no agent was named before recording or a different agent is selected when you stop, OpenHoot skips automatic generation. To set up an agent, connect an **AI subscription** under **Settings → AI models** and select it under **Agent tasks**.
 

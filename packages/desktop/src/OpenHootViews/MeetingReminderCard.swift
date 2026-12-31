@@ -26,9 +26,12 @@ struct MeetingReminderCard: View {
             let width = geometry.size.width - 16
             let stacked = width < 320
             let compact = width < 380
-            let layout = stacked ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 8))
+            let compactStatus = agent != nil && (stacked ? width < 216 : compact)
+            let layout =
+                stacked ? AnyLayout(VStackLayout(spacing: compactStatus ? 6 : 10)) : AnyLayout(HStackLayout(spacing: 8))
             layout {
-                status.contentShape(Rectangle()).onTapGesture { action(.focus) }
+                status(compact: compactStatus)
+                    .contentShape(Rectangle()).onTapGesture { action(.focus) }
                 controls.frame(width: compact && !stacked ? 156 : min(172, width - 28), height: 42)
             }
             .padding(.leading, compact ? 12 : 16)
@@ -64,8 +67,8 @@ struct MeetingReminderCard: View {
         .environment(\.colorScheme, .dark)
     }
 
-    private var status: some View {
-        HStack(spacing: 10) {
+    private func status(compact: Bool) -> some View {
+        HStack(spacing: compact ? 6 : 10) {
             Group {
                 if let icon {
                     Image(nsImage: icon).resizable().interpolation(.high)
@@ -78,19 +81,31 @@ struct MeetingReminderCard: View {
                 }
             }
             .frame(width: 28, height: 28).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 5) {
+            VStack(alignment: .leading, spacing: agent == nil ? 5 : 3) {
                 Text(text("检测到会议", "Meeting detected"))
                     .font(.system(size: 14, design: .rounded)).foregroundStyle(.white)
                     .lineLimit(1).minimumScaleFactor(0.8)
-                HStack(spacing: 5) {
-                    Circle().fill(Color(red: 0.07, green: 0.76, blue: 0.54))
-                        .frame(width: 6, height: 6).accessibilityHidden(true)
-                    Text(text("现在", "Now")).font(.system(size: 12, design: .rounded)).foregroundStyle(Color(white: 0.6))
+                HStack(alignment: agent == nil ? .center : .top, spacing: 5) {
+                    if !compact {
+                        Circle().fill(Color(red: 0.07, green: 0.76, blue: 0.54))
+                            .frame(width: 6, height: 6).padding(.top, agent == nil ? 0 : 4).accessibilityHidden(true)
+                    }
+                    if let agent {
+                        let name = AgentSetup.name(agent)
+                        Text(text("\(name) 可能\n将会议文字发往云端", "\(name) may send meeting text to the cloud."))
+                            .font(.system(size: compact ? 11 : 12, design: .rounded))
+                            .foregroundStyle(Color(white: 0.78))
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        Text(text("现在", "Now")).font(.system(size: 12, design: .rounded))
+                            .foregroundStyle(Color(white: 0.6))
+                    }
                 }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("meeting-reminder-status")
     }
 
     private static let owl = DesktopRuntime.brandMarkURL.flatMap { NSImage(contentsOf: $0) }

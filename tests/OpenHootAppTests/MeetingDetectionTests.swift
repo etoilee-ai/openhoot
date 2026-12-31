@@ -358,9 +358,16 @@ final class MeetingReminderTests: XCTestCase {
         XCTAssertEqual(frame.minY - area.minY, 18)
         for (name, language, width, agent, paused) in [
             ("meeting-detected-en", AppLanguage.english, 432, ExecutorsSnapshot.ID.codex, false),
+            ("meeting-detected-claude", .english, 432, .claude, false),
             ("meeting-detected-zh", .chinese, 432, .claude, true),
             ("meeting-detected-compact", .english, 340, .claude, true),
+            ("meeting-detected-minimum", .english, 336, .claude, false),
+            ("meeting-detected-minimum-zh", .chinese, 336, .claude, false),
+            ("meeting-detected-stacked", .english, 282, .claude, false),
+            ("meeting-detected-stacked-zh", .chinese, 282, .codex, false),
+            ("meeting-detected-small", .english, 200, .claude, false),
             ("meeting-detected-narrow", .english, 282, nil, true),
+            ("meeting-detected-local-zh", .chinese, 432, nil, false),
         ] {
             var state = MeetingReminder()
             let start = ProcessInfo.processInfo.systemUptime - (paused ? 30 : 7)
@@ -391,6 +398,7 @@ final class MeetingReminderTests: XCTestCase {
             window.contentView = host
             host.layer?.contentsScale = 2
             host.layoutSubtreeIfNeeded()
+            try checkStatus(in: host, agent: agent, language: language)
             let controls = ["meeting-reminder-start", "meeting-reminder-menu"]
             for id in controls + (paused ? ["meeting-reminder-close"] : []) {
                 let button = try XCTUnwrap(accessibilityNode(id, in: host), id)
@@ -432,6 +440,23 @@ final class MeetingReminderTests: XCTestCase {
                 try png.write(to: directory.appendingPathComponent(name + "@2x.png"))
             }
         }
+    }
+
+    private func checkStatus(in host: NSView, agent: ExecutorsSnapshot.ID?, language: AppLanguage) throws {
+        // Read the status before any interaction. Button help alone must not satisfy the disclosure.
+        let status = try XCTUnwrap(accessibilityNode("meeting-reminder-status", in: host))
+        let value: Any? = status.accessibilityValue?()
+        let visible = try XCTUnwrap(value as? String)
+        let frame = try XCTUnwrap(status.accessibilityFrame?())
+        let button = try XCTUnwrap(accessibilityNode("meeting-reminder-start", in: host))
+        XCTAssertTrue(try XCTUnwrap(host.window).frame.insetBy(dx: 8, dy: 8).contains(frame))
+        XCTAssertFalse(frame.intersects(try XCTUnwrap(button.accessibilityFrame?())))
+        XCTAssertEqual(visible.contains(L10n.text("现在", "Now", language: language)), agent == nil, visible)
+        XCTAssertEqual(visible.contains("Codex"), agent == .codex, visible)
+        XCTAssertEqual(visible.contains("Claude Code"), agent == .claude, visible)
+        XCTAssertEqual(visible.contains(L10n.text("可能", "may", language: language)), agent != nil, visible)
+        XCTAssertEqual(visible.contains(L10n.text("会议文字", "meeting text", language: language)), agent != nil, visible)
+        XCTAssertEqual(visible.contains(L10n.text("云端", "cloud", language: language)), agent != nil, visible)
     }
 
     private func checkCountdown(in bitmap: NSBitmapImageRep, button: NSRect, paused: Bool) throws {
@@ -536,6 +561,36 @@ final class MeetingReminderTests: XCTestCase {
         XCTAssertTrue(run.requests.isEmpty)
     }
 
+    func testKeyboardStartUsesOnlyTheAgentShownBeforeHover() throws {
+        for (key, code, changeAgent) in [("\r", UInt16(36), false), (" ", 49, true)] {
+            let run = try MeetingFixture(home: meetingHome(), openHub: false)
+            run.agent.id = .claude
+            let reminder = MeetingReminderController(
+                windows: run.windows, available: { true }, settings: { XCTFail() }, present: { _ in })
+            let now = ProcessInfo.processInfo.systemUptime
+            reminder.sample(["browser"], at: now - 2)
+            reminder.sample(["browser"], at: now)
+            let panel = try XCTUnwrap(reminder.panel)
+            let host = try XCTUnwrap(panel.contentView as? NSHostingView<AnyView>)
+            host.rootView = AnyView(host.rootView.environment(\.accessibilityEnabled, true))
+            host.layoutSubtreeIfNeeded()
+            if changeAgent { run.agent.id = .codex }
+            try checkStatus(in: host, agent: .claude, language: AppPreferences.language())
+            XCTAssertTrue(run.sent.isEmpty)
+            let event = try XCTUnwrap(
+                NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: [], timestamp: now,
+                    windowNumber: panel.windowNumber, context: nil, characters: key, charactersIgnoringModifiers: key,
+                    isARepeat: false, keyCode: code))
+            panel.keyDown(with: event)
+            XCTAssertEqual(run.starts, 1)
+            run.hear("Brief call", final: true)
+            run.windows.session?.stop()
+            run.end()
+            XCTAssertEqual(run.requests.map(\.agent), changeAgent ? [] : [.claude])
+        }
+    }
+
     func testPermissionFailureAndRetryUseNormalMeetingSession() throws {
         let run = try MeetingFixture(home: meetingHome())
         run.blocked = AppText(verbatim: "Permission required")
@@ -626,6 +681,7 @@ final class MeetingReminderTests: XCTestCase {
         let host = try XCTUnwrap(panel.contentView)
         host.layoutSubtreeIfNeeded()
         XCTAssertEqual(panel.frame.height, 96)
+        try checkStatus(in: host, agent: .codex, language: AppPreferences.language())
         XCTAssertNil(accessibilityNode("meeting-reminder-sharing", in: host))
         let button = try XCTUnwrap(accessibilityNode("meeting-reminder-start", in: host))
         let notice = try XCTUnwrap(button.accessibilityHelp?())
