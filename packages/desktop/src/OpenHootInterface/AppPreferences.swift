@@ -10,6 +10,17 @@ package enum AppPreferences {
     }
     package static let microphoneKey = "openhoot.microphoneUID"
     package static let capsuleLiveTextKey = "openhoot.capsuleLiveTextAllFields"
+    package static let speakingDisplayKey = "openhoot.speakingDisplay"
+
+    package enum SpeakingDisplay: String, CaseIterable, Sendable {
+        case voice, bottom, cursor
+
+        /// Only the all-fields switch opted into drafts in unverified and password fields.
+        package init(choice: String?, liveText: Bool) {
+            self = choice.flatMap(Self.init(rawValue:)) ?? (liveText ? .bottom : .voice)
+        }
+    }
+
     /// Preferences are independent of the current Codex connection.
     package static let astraDictationReviewKey = "openhoot.astraDictationReview"
     private static let proofreadingDefaultsAppliedKey = "openhoot.proofreadingDefaultsApplied"

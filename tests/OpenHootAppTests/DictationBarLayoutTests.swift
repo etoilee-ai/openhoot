@@ -40,13 +40,14 @@ struct DictationBarLayoutTests {
 
     private func render(
         _ model: DictationModel, enabled: Bool, legacyEnabled: Bool = false, preview: String? = nil,
-        reduceMotion: Bool
+        reduceMotion: Bool, display: AppPreferences.SpeakingDisplay? = nil
     ) throws -> NSBitmapImageRep {
         let suite = "DictationBarLayoutTests." + UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         if legacyEnabled { defaults.set(true, forKey: "openhoot.capsuleLiveText") }
         if enabled { defaults.set(true, forKey: AppPreferences.capsuleLiveTextKey) }
+        if let display { defaults.set(display.rawValue, forKey: AppPreferences.speakingDisplayKey) }
         let view = DictationBarView(model: model, meter: LevelMeter())
             .defaultAppStorage(defaults)
             .environment(\.forceReduceMotion, reduceMotion)
@@ -121,6 +122,19 @@ struct DictationBarLayoutTests {
         let optedIn = try bounds(render(words, enabled: true, legacyEnabled: true))
         #expect(upgraded == compact)
         #expect(optedIn.width > compact.width)
+    }
+
+    @Test func cursorShowsTheBottomDraftUntilLocatedAndVoiceAlwaysHidesIt() throws {
+        let model = DictationModel()
+        model.begin()
+        model.heard(DictationTranscript(text: "A draft", id: model.id))
+        func width(_ display: AppPreferences.SpeakingDisplay, previous: Bool) throws -> CGFloat {
+            try bounds(render(model, enabled: previous, reduceMotion: true, display: display)).width
+        }
+        let compact = try width(.voice, previous: true)
+        let bottom = try width(.bottom, previous: false)
+        #expect(bottom > compact)
+        #expect(try width(.cursor, previous: false) == bottom)
     }
 
     @Test func expandsFromTheCompactWaveformToOneCentredLine() throws {

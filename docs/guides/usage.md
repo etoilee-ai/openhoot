@@ -135,9 +135,15 @@ While sharing is on, the app sends new usage outcomes, timings and reliability c
 
 ### Live text
 
-Turn on **Settings → Capture → Show live text** to see a draft beside the waveform during dictation and Voice Assistant requests. The draft can appear even when the cursor is in a password field or OpenHoot cannot identify the field. If you include system audio in dictation, drafts can also show speech from other apps. Stop or cancel the recording or switch off live text to hide it.
+In **Settings → Capture → While you speak**, choose a display and click **Play example** to see a sample sentence without recording or typing. OpenHoot keeps your previous **Show live text** choice as **Voice only** (off) or **At the bottom** (on).
 
-Live text is off by default. If you enabled it in a version that hid drafts in password fields, turn it on again to use it with all fields.
+- **Voice only** shows the waveform without a draft.
+- **At the bottom** shows the latest words beside the waveform.
+- **By the cursor** previews words beside the insertion point. The preview leaves the editor untouched until you finish. If the app hides the cursor, you move focus, or you use Voice Assistant, the draft appears at the bottom instead.
+
+Both text modes can display drafts even in password fields. If you include system audio in dictation, drafts can also show speech from other apps. Choose **Voice only** or stop or cancel the recording to hide the draft.
+
+New installations start with **Voice only**. If your last choice was in a version that hid drafts in password fields, choose a text mode again to see drafts in all fields.
 
 Under **Settings → AI models → Dictation → Advanced…**, change **Dictation update rate** to control how often the draft changes. **On stop** waits until you finish to transcribe. New choices apply to the next recording.
 

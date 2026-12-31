@@ -199,10 +199,7 @@ final class DictationReviewWindow: DictationReviewSurface {
             monitors.append(local)
         }
         let center = NSWorkspace.shared.notificationCenter
-        for name in [
-            NSWorkspace.didActivateApplicationNotification, NSWorkspace.activeSpaceDidChangeNotification,
-            NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.screensDidSleepNotification,
-        ] {
+        for name in Self.focusChanges {
             observers.append(
                 center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                     MainActor.assumeIsolated {
@@ -213,6 +210,11 @@ final class DictationReviewWindow: DictationReviewSurface {
         }
         return monitors.count == 2
     }
+
+    static let focusChanges = [
+        NSWorkspace.didActivateApplicationNotification, NSWorkspace.activeSpaceDidChangeNotification,
+        NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.screensDidSleepNotification,
+    ]
 
     // A transient activation can happen while waiting. The editor verifies the draft before showing a strip.
     static func shouldDismiss(for name: Notification.Name, hasPanel: Bool) -> Bool {
