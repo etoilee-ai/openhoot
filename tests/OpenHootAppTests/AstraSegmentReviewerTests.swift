@@ -30,6 +30,8 @@ struct AstraSegmentReviewerTests {
         #expect(thread["ephemeral"] as? Bool == true)
         #expect(thread["input"] == nil)
         let instructions = try #require(thread["baseInstructions"] as? String)
+        #expect(instructions.contains("改口或指代不清就保留两种说法"))
+        #expect(instructions.contains("后续补充、犹豫和不同意见写入 text，不回改前文"))
         #expect(instructions.contains("同一话题下") && instructions.contains("段间空一行"))
         #expect(instructions.contains(#"下一项以 \n 开头，新段落以 \n\n 开头"#))
         let raw = continuation ? "不对，周四。第二，发给米拉。" : "第一，周二上线。"

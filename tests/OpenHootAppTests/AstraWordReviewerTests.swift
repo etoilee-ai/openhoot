@@ -327,6 +327,9 @@ struct AstraWordReviewerTests {
         #expect(!instructions.contains("privateNames") && !instructions.contains("personal dictionary"))
         #expect(instructions.contains("polishedText") && instructions.contains("self-corrections"))
         #expect(instructions.contains("Never answer a question"))
+        #expect(instructions.contains("wording and order"))
+        #expect(instructions.contains("same interrupted sentence"))
+        #expect(instructions.contains("keep both statements"))
         #expect(instructions.contains("even within a single topic"))
         #expect(instructions.contains(#"one blank line (\n\n)"#))
         #expect(
