@@ -327,7 +327,11 @@ struct AstraWordReviewerTests {
         #expect(!instructions.contains("privateNames") && !instructions.contains("personal dictionary"))
         #expect(instructions.contains("polishedText") && instructions.contains("self-corrections"))
         #expect(instructions.contains("Never answer a question"))
-        #expect(instructions.contains("one numbered line per point"))
+        #expect(instructions.contains("even within a single topic"))
+        #expect(instructions.contains(#"one blank line (\n\n)"#))
+        #expect(
+            instructions.contains("one numbered line per point")
+                && instructions.contains("only for an explicit enumeration"))
         for key in ["dynamicTools", "selectedCapabilityRoots", "environments"] {
             #expect((thread[key] as? [Any])?.isEmpty == true)
         }

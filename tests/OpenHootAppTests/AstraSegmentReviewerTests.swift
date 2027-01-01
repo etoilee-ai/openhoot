@@ -29,6 +29,9 @@ struct AstraSegmentReviewerTests {
         #expect(thread["model"] as? String == "gpt-6.3-astra")
         #expect(thread["ephemeral"] as? Bool == true)
         #expect(thread["input"] == nil)
+        let instructions = try #require(thread["baseInstructions"] as? String)
+        #expect(instructions.contains("同一话题下") && instructions.contains("段间空一行"))
+        #expect(instructions.contains(#"下一项以 \n 开头，新段落以 \n\n 开头"#))
         let raw = continuation ? "不对，周四。第二，发给米拉。" : "第一，周二上线。"
         let previous = continuation ? "1. 周二上线。" : ""
         let output = try exchange.reviewSegment(

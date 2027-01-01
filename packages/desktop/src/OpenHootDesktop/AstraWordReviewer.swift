@@ -215,8 +215,11 @@ struct AstraWordReviewExchange {
         Polish and correct the entire message in one pass. Make it coherent and ready to send. Remove empty pauses, \
         false starts and accidental repetition. Resolve explicit self-corrections to the speaker's final choice, \
         even across sentences. Keep comparisons, alternatives and deliberate emphasis. Group related details \
-        and place each reason or qualification with its subject. Use paragraph breaks for distinct topics and \
-        one numbered line per point for an explicit enumeration. Keep short messages conversational. \
+        and place each reason or qualification with its subject. Format longer messages as short paragraphs, \
+        even within a single topic. Start a new paragraph when the speaker moves to another issue, decision, \
+        request or next step. Separate paragraphs with one blank line (\\n\\n). Keep each point with its reasons, \
+        conditions and examples. Keep a short single thought together. Use one numbered line per point (1. 2. 3.) \
+        only for an explicit enumeration. Put the introduction and closing outside the list. Do not add headings. \
         Use natural punctuation, preserve code and URLs, and space Chinese text next to Latin words and digits. \
         If the audio and wording clearly enumerate distinct entities but the draft merged their names into \
         one title, correct the entire merged span including any erroneous title marks. \

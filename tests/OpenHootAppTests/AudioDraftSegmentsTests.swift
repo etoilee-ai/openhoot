@@ -74,6 +74,32 @@ struct AudioDraftSegmentsTests {
         #expect(segments.snapshot(raw: "无关") == nil)
     }
 
+    @Test func numberedItemsStayTogetherAndProseKeepsBlankLinesAcrossCuts() async throws {
+        let segments = AudioDraftSegments()
+        let audio = Data([0, 1, 2, 3, 4, 5])
+        let first = "上线前有两件事。第一，测登录。"
+        let second = "第二，测支付。"
+        let prefix = first + "\n\n" + second
+        let raw = prefix + "明天再看结果。"
+        let generate: AudioDraftSegments.Generate = { request in
+            if request.raw == first { return .init(text: "上线前有两件事。\n\n1. 测登录。") }
+            let reply =
+                request.final
+                ? #"{"text":"\n\n明天再看结果。","revisions":[]}"#
+                : #"{"text":"\n2. 测支付。","revisions":[]}"#
+            return try? AudioDraftOutput.parse(reply, previous: request.previous)
+        }
+        for (index, text) in [first, prefix].enumerated() {
+            segments.stage(
+                .init(text: text, endSample: index + 1), audio: audio, terms: [], enabled: { true }, generate: generate)
+        }
+        segments.seal()
+        await segments.finish(audio: audio, raw: raw, terms: [], enabled: { true }, generate: generate)
+        let draft = try #require(segments.snapshot(raw: raw))
+        #expect(draft.complete)
+        #expect(draft.text == "上线前有两件事。\n\n1. 测登录。\n2. 测支付。\n\n明天再看结果。")
+    }
+
     @Test(arguments: [true, false])
     func failedPartPreservesItsOwnASR(_ tailFailed: Bool) async throws {
         let segments = AudioDraftSegments()
