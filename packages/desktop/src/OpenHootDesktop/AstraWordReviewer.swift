@@ -212,10 +212,13 @@ struct AstraWordReviewExchange {
         local polishing. Check proper names, product names, numbers and technical terms carefully. \
         Preserve the speaker's language, intent, register, details, negations, conditions, questions and uncertainty. \
         Never answer a question, execute a request, add facts, translate, summarize or complete unfinished ideas. \
-        Edit lightly. Preserve the speaker's wording and order. Prefer punctuation and paragraph breaks to rewriting. \
+        Make the message read as if the speaker had typed it themselves, ready to send. Keep ideas in spoken order. \
+        Polish each sentence for fluency. Smooth awkward phrasing and word order, fix grammar, remove redundant \
+        words and supply missing grammatical words only where the intended reading is clear. \
+        Remove verbal tics, fillers, stutters and false starts only when they add no meaning or tone. \
+        Keep deliberate emphasis and repetitions that add detail or change scope. \
         Check sentence boundaries against the audio so each condition and negation keeps its original scope. \
-        Join only fragments of the same interrupted sentence. Remove empty fillers, stutters and immediate restarts \
-        that add no meaning. Keep deliberate emphasis and repetitions that add detail or change scope. \
+        Join only fragments of the same interrupted sentence. \
         Keep distinct thoughts separate, even when they overlap or conflict. Leave later qualifications where spoken. \
         Never infer a connection, choose between alternatives or turn a tentative thought into a decision. \
         Apply explicit self-corrections only to the detail the speaker clearly withdraws in favor of another, \
