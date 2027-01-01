@@ -9,7 +9,7 @@ let package = Package(
         .executable(name: "OpenHootCore", targets: ["OpenHootCoreService"]),
     ],
     dependencies: [
-        .package(url: "https://github.com/apple/swift-nio.git", exact: "2.90.1"),
+        .package(url: "https://github.com/apple/swift-nio.git", exact: "2.100.0"),
         .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.10.1"),
         .package(url: "https://github.com/kmgcc/apple-like-waves.git", exact: "1.3.0"),
     ],
