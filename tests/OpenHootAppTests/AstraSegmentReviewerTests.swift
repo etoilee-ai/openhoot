@@ -29,6 +29,14 @@ struct AstraSegmentReviewerTests {
         #expect(thread["model"] as? String == "gpt-6.3-astra")
         #expect(thread["ephemeral"] as? Bool == true)
         #expect(thread["input"] == nil)
+        let instructions = try #require(thread["baseInstructions"] as? String)
+        #expect(instructions.contains("保留各个想法出现的顺序"))
+        #expect(instructions.contains("逐句润色") && instructions.contains("必要的语法成分"))
+        #expect(instructions.contains("不影响意思和语气的口头禅"))
+        #expect(instructions.contains("改口或指代不清就保留两种说法"))
+        #expect(instructions.contains("后续补充、犹豫和不同意见写入 text，不回改前文"))
+        #expect(instructions.contains("同一话题下") && instructions.contains("段间空一行"))
+        #expect(instructions.contains(#"下一项以 \n 开头，新段落以 \n\n 开头"#))
         let raw = continuation ? "不对，周四。第二，发给米拉。" : "第一，周二上线。"
         let previous = continuation ? "1. 周二上线。" : ""
         let output = try exchange.reviewSegment(
